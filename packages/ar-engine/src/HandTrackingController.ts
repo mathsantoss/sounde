@@ -193,9 +193,9 @@ export class HandTrackingController {
           baseOptions: { modelAssetPath: MODEL_URL, delegate: 'GPU' },
           runningMode: 'VIDEO',
           numHands: 2,
-          minHandDetectionConfidence: 0.72,
-          minHandPresenceConfidence: 0.7,
-          minTrackingConfidence: 0.7,
+          minHandDetectionConfidence: 0.82,
+          minHandPresenceConfidence: 0.8,
+          minTrackingConfidence: 0.8,
         });
         this.activeDelegate = 'GPU';
       } catch {
@@ -204,9 +204,9 @@ export class HandTrackingController {
           baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
           runningMode: 'VIDEO',
           numHands: 2,
-          minHandDetectionConfidence: 0.72,
-          minHandPresenceConfidence: 0.7,
-          minTrackingConfidence: 0.7,
+          minHandDetectionConfidence: 0.82,
+          minHandPresenceConfidence: 0.8,
+          minTrackingConfidence: 0.8,
         });
         this.activeDelegate = 'CPU';
       }
