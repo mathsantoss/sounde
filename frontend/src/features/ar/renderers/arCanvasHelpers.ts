@@ -287,3 +287,55 @@ export function drawNoteFlash(
   ctx.fillText(flash.sub, w * 0.5, h - 52);
   ctx.restore();
 }
+
+/**
+ * Draws luminous Bezier energy lines connecting detected fingertips (4, 8, 12, 16, 20)
+ * down to the bottom neon ribbon waveform so the user directly sees how hand
+ * height, spread, and tilt deform the sound.
+ */
+export function drawHandToWaveConnections(
+  ctx: CanvasRenderingContext2D,
+  hands: TrackingHandSnapshot[],
+  tf: ObjectCoverTransform,
+  waveCenterY: number,
+  colorHex: string,
+  energy = 0.5,
+): void {
+  if (hands.length === 0) return;
+  const tips = [4, 8, 12, 16, 20];
+  const clampedEnergy = Math.max(0.15, Math.min(1, energy));
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = colorHex;
+
+  for (const hand of hands) {
+    const isLeft = hand.handedness === 'Left';
+    for (let ti = 0; ti < tips.length; ti++) {
+      const lm = hand.landmarks[tips[ti]];
+      if (!lm) continue;
+      const pt = mapLandmarkToView(lm, tf, true);
+      if (pt.y > waveCenterY - 10) continue;
+
+      const spread = (ti - 2) * 32;
+      const targetX = tf.offsetX + tf.drawW * (isLeft ? 0.28 : 0.72) + spread;
+      const ctrlY = (pt.y + waveCenterY) * 0.55;
+
+      ctx.globalAlpha = 0.14 + clampedEnergy * 0.16;
+      ctx.lineWidth = 2.6 + clampedEnergy * 1.4;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y);
+      ctx.bezierCurveTo(pt.x, ctrlY, targetX, ctrlY, targetX, waveCenterY);
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.38 + clampedEnergy * 0.35;
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y);
+      ctx.bezierCurveTo(pt.x, ctrlY, targetX, ctrlY, targetX, waveCenterY);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}

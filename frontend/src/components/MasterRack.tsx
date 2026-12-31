@@ -7,6 +7,7 @@ import {
   type SynthStyle,
 } from '@sounde/shared';
 import { AudioLines, Eye, SlidersHorizontal, Sparkles, Waves } from 'lucide-react';
+import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { useStudioStore } from '../store/useStudioStore';
 
 const SNAP_OPTIONS: Array<{ id: MasterSettings['snapScale']; label: string }> = [
@@ -120,6 +121,66 @@ export function MasterRack({ layout = 'bar' }: { layout?: 'bar' | 'panel' }) {
             accent="#ff2b6b"
             onChange={(v) => updateMaster({ drive: v })}
           />
+          <RackSlider
+            fullWidth
+            label="Boost / Ganho Mobile"
+            value={`${(master.outputBoost ?? 1.55).toFixed(1)}×`}
+            min={0.5}
+            max={3.0}
+            step={0.1}
+            num={master.outputBoost ?? 1.55}
+            accent="#00f59b"
+            onChange={(v) => updateMaster({ outputBoost: v })}
+          />
+          <div className="space-y-3 border-t border-white/10 pt-3">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              EQ 3 Bandas & Estéreo (Mid/Side)
+            </p>
+            <RackSlider
+              fullWidth
+              label="Graves (Low 200Hz)"
+              value={`${(master.eqLowDb ?? 0) >= 0 ? '+' : ''}${(master.eqLowDb ?? 0).toFixed(1)} dB`}
+              min={-12}
+              max={12}
+              step={0.5}
+              num={master.eqLowDb ?? 0}
+              accent="#ff9f1c"
+              onChange={(v) => updateMaster({ eqLowDb: v })}
+            />
+            <RackSlider
+              fullWidth
+              label="Médios (Mid 1.4kHz)"
+              value={`${(master.eqMidDb ?? 0) >= 0 ? '+' : ''}${(master.eqMidDb ?? 0).toFixed(1)} dB`}
+              min={-12}
+              max={12}
+              step={0.5}
+              num={master.eqMidDb ?? 0}
+              accent="#00e5ff"
+              onChange={(v) => updateMaster({ eqMidDb: v })}
+            />
+            <RackSlider
+              fullWidth
+              label="Agudos (High 6kHz)"
+              value={`${(master.eqHighDb ?? 0) >= 0 ? '+' : ''}${(master.eqHighDb ?? 0).toFixed(1)} dB`}
+              min={-12}
+              max={12}
+              step={0.5}
+              num={master.eqHighDb ?? 0}
+              accent="#b84dff"
+              onChange={(v) => updateMaster({ eqHighDb: v })}
+            />
+            <RackSlider
+              fullWidth
+              label="Abertura Estéreo (Width)"
+              value={`${Math.round((master.stereoWidth ?? 1) * 100)}%`}
+              min={0}
+              max={2}
+              step={0.05}
+              num={master.stereoWidth ?? 1}
+              accent="#00f59b"
+              onChange={(v) => updateMaster({ stereoWidth: v })}
+            />
+          </div>
         </div>
 
         <div className="space-y-2 border-t border-white/10 pt-4">
@@ -241,6 +302,10 @@ export function MasterRack({ layout = 'bar' }: { layout?: 'bar' | 'panel' }) {
             onClick={() => updateMaster({ showLabels: !master.showLabels })}
           />
         </div>
+
+        <div className="border-t border-white/10 pt-4">
+          <ThemeSwitcher />
+        </div>
       </div>
     );
   }
@@ -308,6 +373,26 @@ export function MasterRack({ layout = 'bar' }: { layout?: 'bar' | 'panel' }) {
           num={master.drive ?? 0.08}
           accent="#ff2b6b"
           onChange={(v) => updateMaster({ drive: v })}
+        />
+        <RackSlider
+          label="Boost"
+          value={`${(master.outputBoost ?? 1.55).toFixed(1)}×`}
+          min={0.5}
+          max={3.0}
+          step={0.1}
+          num={master.outputBoost ?? 1.55}
+          accent="#00f59b"
+          onChange={(v) => updateMaster({ outputBoost: v })}
+        />
+        <RackSlider
+          label="Width"
+          value={`${Math.round((master.stereoWidth ?? 1) * 100)}%`}
+          min={0}
+          max={2}
+          step={0.05}
+          num={master.stereoWidth ?? 1}
+          accent="#4d7cff"
+          onChange={(v) => updateMaster({ stereoWidth: v })}
         />
       </div>
 

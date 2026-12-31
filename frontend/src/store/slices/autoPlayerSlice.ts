@@ -16,18 +16,17 @@ function getAutoPlayer(get: () => StudioState, set: (partial: Partial<StudioStat
       onStep: (step) => {
         const { strings, registerLastPlucked } = get();
         if (strings.length === 0) return;
-        let closest = strings[0];
-        let bestDist = Infinity;
-        const logTarget = Math.log(Math.max(20, step.frequency));
-        for (const s of strings) {
-          const dist = Math.abs(Math.log(Math.max(20, s.frequency)) - logTarget);
-          if (dist < bestDist) {
-            bestDist = dist;
-            closest = s;
-          }
-        }
-        studioEvents.emitPluck(closest.id, step.velocity * 0.9, 0.25 + Math.random() * 0.5);
-        registerLastPlucked({ ...closest, frequency: step.frequency });
+        // Exact match first (<1 Hz), else closest string in logarithmic pitch space
+        const exact = strings.find((s) => Math.abs(s.frequency - step.frequency) < 1);
+        const target =
+          exact ??
+          strings.reduce((best, s) => {
+            const dBest = Math.abs(Math.log2(Math.max(20, best.frequency) / Math.max(20, step.frequency)));
+            const dCurr = Math.abs(Math.log2(Math.max(20, s.frequency) / Math.max(20, step.frequency)));
+            return dCurr < dBest ? s : best;
+          }, strings[0]);
+        studioEvents.emitPluck(target.id, step.velocity * 0.9, 0.25 + Math.random() * 0.5);
+        registerLastPlucked({ ...target, frequency: step.frequency });
       },
       onProgress: (progress) => {
         if (get().autoPlaying) {

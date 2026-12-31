@@ -21,6 +21,12 @@ const ArChordsPage = lazy(() =>
 const ArDrumsPage = lazy(() =>
   import('@/pages/ArDrumsPage').then((m) => ({ default: m.ArDrumsPage })),
 );
+const SoundLabPage = lazy(() =>
+  import('@/pages/SoundLabPage').then((m) => ({ default: m.SoundLabPage })),
+);
+const ComposerPage = lazy(() =>
+  import('@/pages/ComposerPage').then((m) => ({ default: m.ComposerPage })),
+);
 
 function RouteFallback() {
   return (
@@ -38,6 +44,8 @@ export default function App() {
           <Route path="/" element={<StudioStagePage />} />
           <Route path="/instrumentos" element={<InstrumentsPage />} />
           <Route path="/cenas" element={<ScenesPage />} />
+          <Route path="/lab" element={<SoundLabPage />} />
+          <Route path="/composer" element={<ComposerPage />} />
 
           {/* Clean primary routes: /gestos/* */}
           <Route path="/gestos" element={<ArHubPage />} />

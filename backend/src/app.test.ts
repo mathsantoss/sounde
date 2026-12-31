@@ -136,3 +136,35 @@ test('GET /api/ar/presets separates cordas, acordes and bateria modes', async ()
   assert.ok((chords?.leftHandMenu.length ?? 0) > 0);
   assert.ok((chords?.rightHandMenu.length ?? 0) > 0);
 });
+
+test('POST, GET, DELETE /api/songs round-trip', async () => {
+  const memSongs = new Map<string, any>();
+  const app = createApp(new InMemorySceneRepository(), {
+    async findAll() { return Array.from(memSongs.values()); },
+    async findById(id) { return memSongs.get(id) ?? null; },
+    async save(song) { memSongs.set(song.id, song); return song; },
+    async delete(id) { return memSongs.delete(id); },
+  });
+
+  const postRes = await app.request('/api/songs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'test-song-1',
+      name: 'Teste Chopin',
+      composer: 'Você',
+      bpm: 72,
+      loopBeats: 16,
+      steps: [{ beat: 0, frequency: 261.63, velocity: 0.7, duration: 1, waveform: 'sine', pan: 0 }],
+    }),
+  });
+  assert.equal(postRes.status, 201);
+
+  const listRes = await app.request('/api/songs');
+  assert.equal(listRes.status, 200);
+  const list = (await listRes.json()) as { songs: Array<{ id: string }> };
+  assert.ok(list.songs.some((s) => s.id === 'test-song-1'));
+
+  const delRes = await app.request('/api/songs/test-song-1', { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+});

@@ -53,9 +53,56 @@
   --bg-surface-elevated: rgba(18, 22, 40, 0.92);
   --border-subtle: rgba(148, 163, 184, 0.12);
   --border-glow: rgba(0, 229, 255, 0.28);
+  --neon-cyan: #00e5ff;
+  --neon-magenta: #ff4da6;
+  --neon-purple: #b84dff;
+  --neon-amber: #ffbe0b;
+  --neon-emerald: #00f59b;
+  --neon-crimson: #ff3b5c;
+  --neon-blue: #4d7cff;
   --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
   --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+/* Warm Analog Theme */
+[data-theme='warm-analog'] {
+  --background: #120d0a;
+  --foreground: #fef3e2;
+  --primary: #ff9f1c;
+  --primary-foreground: #120d0a;
+  --ring: #ff9f1c;
+  --bg-obsidian: #120d0a;
+  --bg-surface: rgba(28, 20, 15, 0.86);
+  --bg-surface-elevated: rgba(40, 28, 20, 0.94);
+  --border-subtle: rgba(251, 191, 36, 0.14);
+  --border-glow: rgba(255, 159, 28, 0.34);
+  --accent: rgba(255, 159, 28, 0.16);
+  --accent-foreground: #fde68a;
+}
+
+/* Studio Slate Theme */
+[data-theme='studio-slate'] {
+  --background: #0d1117;
+  --foreground: #e6edf3;
+  --primary: #60a5fa;
+  --primary-foreground: #0d1117;
+  --ring: #60a5fa;
+  --bg-obsidian: #0d1117;
+  --bg-surface: rgba(22, 27, 34, 0.86);
+  --bg-surface-elevated: rgba(33, 38, 45, 0.94);
+  --border-subtle: rgba(148, 163, 184, 0.18);
+  --border-glow: rgba(96, 165, 250, 0.32);
+  --accent: rgba(96, 165, 250, 0.16);
+  --accent-foreground: #dbeafe;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 * {

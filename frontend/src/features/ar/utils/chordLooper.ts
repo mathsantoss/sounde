@@ -110,3 +110,65 @@ export class ChordLooper {
     this.startMs = 0;
   }
 }
+
+export interface MultiTrackLayerState {
+  id: number;
+  label: string;
+  color: string;
+  muted: boolean;
+  steps: LooperStep[];
+  durationMs: number;
+}
+
+/**
+ * 4-layer independent chord/melody looper controller.
+ * Allows recording a Warm Pad base on Layer 1, locking it, then layering
+ * Rhodes, Glass Chime, or Lead harmonies across Layers 2-4 with per-layer mute.
+ */
+export class MultiTrackChordLooper {
+  private layers: ChordLooper[] = [
+    new ChordLooper(),
+    new ChordLooper(),
+    new ChordLooper(),
+    new ChordLooper(),
+  ];
+  private muted: boolean[] = [false, false, false, false];
+  private labels = ['Camada 1', 'Camada 2', 'Camada 3', 'Camada 4'];
+  private colors = ['#00e5ff', '#b84dff', '#00f59b', '#ffbe0b'];
+
+  getLayer(index: number): ChordLooper {
+    return this.layers[Math.min(3, Math.max(0, index))];
+  }
+
+  toggleMute(index: number): boolean {
+    const safe = Math.min(3, Math.max(0, index));
+    this.muted[safe] = !this.muted[safe];
+    return this.muted[safe];
+  }
+
+  isMuted(index: number): boolean {
+    return this.muted[Math.min(3, Math.max(0, index))] ?? false;
+  }
+
+  clearLayer(index: number): void {
+    const safe = Math.min(3, Math.max(0, index));
+    this.layers[safe].clear();
+    this.muted[safe] = false;
+  }
+
+  clearAll(): void {
+    this.layers.forEach((l) => l.clear());
+    this.muted = [false, false, false, false];
+  }
+
+  getSnapshot(): MultiTrackLayerState[] {
+    return this.layers.map((layer, idx) => ({
+      id: idx,
+      label: this.labels[idx],
+      color: this.colors[idx],
+      muted: this.muted[idx],
+      steps: layer.getSteps(),
+      durationMs: layer.getDurationMs(),
+    }));
+  }
+}

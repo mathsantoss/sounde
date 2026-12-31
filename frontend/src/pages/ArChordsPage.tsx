@@ -22,28 +22,30 @@ import {
   EyeOff,
   Hand,
   Keyboard,
-  Play,
   Repeat,
   SlidersHorizontal,
   Sparkles,
   Square,
-  Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ArPageShell } from '@/features/ar/components/ArPageShell';
+import { AudioBoostControl } from '@/features/ar/components/AudioBoostControl';
+import { ChordLooperBar } from '@/features/ar/components/ChordLooperBar';
 import { DraggablePanel } from '@/features/ar/components/DraggablePanel';
 import { DualHandVirtualMenu } from '@/features/ar/components/DualHandVirtualMenu';
+import { GestureGuidePanel } from '@/features/ar/components/GestureGuidePanel';
 import { HandPoseIcon, type HandPoseType } from '@/features/ar/components/HandPoseIcon';
 import { QwertySynthGuide } from '@/features/ar/components/QwertySynthGuide';
 import { useHandTracking } from '@/features/ar/hooks/useHandTracking';
 import {
   drawHandSkeletonAndCursor,
+  drawHandToWaveConnections,
   drawHorizontalVuMeter,
   drawMinimalHandDots,
 } from '@/features/ar/renderers/arCanvasHelpers';
 import { DEGREE_HEX, drawDepthWaveform } from '@/features/ar/renderers/depthWaveform';
-import { ChordLooper, type LooperStep } from '@/features/ar/utils/chordLooper';
+import { MultiTrackChordLooper, type LooperStep, type MultiTrackLayerState } from '@/features/ar/utils/chordLooper';
 import { cn } from '@/lib/utils';
 import { useStudioStore } from '@/store/useStudioStore';
 
@@ -83,7 +85,12 @@ export function ArChordsPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef(new GestureSynthEngine());
-  const looperRef = useRef(new ChordLooper());
+  const multiLooperRef = useRef(new MultiTrackChordLooper());
+  const looperRef = useRef(multiLooperRef.current.getLayer(0));
+  const [activeLayerIdx, setActiveLayerIdx] = useState(0);
+  const [layersSnap, setLayersSnap] = useState<MultiTrackLayerState[]>(() =>
+    multiLooperRef.current.getSnapshot(),
+  );
   const arpTimersRef = useRef<number[]>([]);
   const lastThereminTickRef = useRef(0);
   const lerpColorRef = useRef({ r: 0, g: 229, b: 255 });
@@ -97,6 +104,7 @@ export function ArChordsPage() {
     lineCount: 3,
     rightTilt: 0,
   });
+  const lastHudKeyRef = useRef('');
 
   const [uiMode, setUiMode] = useState<ActiveUiMode>('gesture');
   const [keyIdx, setKeyIdx] = useState(0); // C
@@ -117,6 +125,18 @@ export function ArChordsPage() {
   const [holdLatch, setHoldLatch] = useState(false);
   const [showWaveform, setShowWaveform] = useState(true);
   const [colorizeChord, setColorizeChord] = useState(true);
+  const [showHandRays, setShowHandRays] = useState(true);
+  // Synthesis & micro-expression toggles (all user-configurable)
+  const [voiceLeading, setVoiceLeading] = useState(true);
+  const [humanStrum, setHumanStrum] = useState(true);
+  const [organicTexture, setOrganicTexture] = useState(false);
+  const [tiltCrossfade, setTiltCrossfade] = useState(false);
+  const [secondaryTimbre, setSecondaryTimbre] = useState<GestureTimbre>('choir-pad');
+  const [yDynamics, setYDynamics] = useState(true);
+  const [xInversions, setXInversions] = useState(false);
+  const [pinchVibrato, setPinchVibrato] = useState(true);
+  const [velocityTracking, setVelocityTracking] = useState(true);
+  const [modalBorrowing, setModalBorrowing] = useState(false);
   const [looperEnabled, setLooperEnabled] = useState(false);
   const [loopRecording, setLoopRecording] = useState(false);
   const [loopPlaying, setLoopPlaying] = useState(false);
@@ -148,6 +168,12 @@ export function ArChordsPage() {
   const timbreRef = useRef(timbre);
   const holdLatchRef = useRef(holdLatch);
   const showWaveformRef = useRef(showWaveform);
+  const showHandRaysRef = useRef(showHandRays);
+  const humanStrumRef = useRef(humanStrum);
+  const organicTextureRef = useRef(organicTexture);
+  const tiltCrossfadeRef = useRef(tiltCrossfade);
+  const secondaryTimbreRef = useRef(secondaryTimbre);
+  const activeColorRef = useRef('#00e5ff');
   const looperEnabledRef = useRef(looperEnabled);
   const loopPlayingRef = useRef(loopPlaying);
 
@@ -157,6 +183,11 @@ export function ArChordsPage() {
   timbreRef.current = timbre;
   holdLatchRef.current = holdLatch;
   showWaveformRef.current = showWaveform;
+  showHandRaysRef.current = showHandRays;
+  humanStrumRef.current = humanStrum;
+  organicTextureRef.current = organicTexture;
+  tiltCrossfadeRef.current = tiltCrossfade;
+  secondaryTimbreRef.current = secondaryTimbre;
   looperEnabledRef.current = looperEnabled;
   loopPlayingRef.current = loopPlaying;
 
@@ -181,12 +212,17 @@ export function ArChordsPage() {
       sharedAudioEngine.unlockSync(st.master);
 
       if (playbackBehaviorRef.current === 'continuous' && !arpeggiatorRef.current) {
+        const tiltNorm = Math.max(0, Math.min(1, Math.abs(liveHudRef.current.rightTilt)));
         sharedAudioEngine.setSustainedChord({
           frequencies,
           bassFrequency,
           timbre: timbreRef.current,
           volume: Math.max(0.05, Math.min(1, volume)),
           filterCutoff,
+          strumMs: humanStrumRef.current ? 24 : 0,
+          organicTexture: organicTextureRef.current,
+          secondaryTimbre: tiltCrossfadeRef.current ? secondaryTimbreRef.current : undefined,
+          timbreBlend: tiltCrossfadeRef.current ? tiltNorm : 0,
         });
         return;
       }
@@ -250,6 +286,16 @@ export function ArChordsPage() {
   useEffect(() => { engineRef.current.setNotation(notation); }, [notation]);
   useEffect(() => { engineRef.current.setArpeggiator(arpeggiator); }, [arpeggiator]);
   useEffect(() => { engineRef.current.setAutoBass(autoBass); }, [autoBass]);
+  useEffect(() => {
+    engineRef.current.setExpressionConfig({
+      yDynamicsBrightness: yDynamics,
+      xInversions,
+      pinchVibrato,
+      velocityTracking,
+      voiceLeading,
+      modalBorrowing,
+    });
+  }, [yDynamics, xInversions, pinchVibrato, velocityTracking, voiceLeading, modalBorrowing]);
   useEffect(() => () => {
     clearArpTimers();
     sharedAudioEngine.releaseSustainedChord(0.14);
@@ -320,11 +366,16 @@ export function ArChordsPage() {
         rightTilt: result.state.rightTilt,
       };
 
-      setLiveChord(result.chordParts);
-      setLiveOctaveDown(result.state.octaveDown);
-      setLiveDegree(result.state.degreeIndex);
-      setLiveMuted(result.muted);
-      setLiveStyle(result.state.chordStyle);
+      // Performance guard: only trigger React re-renders when displayed chord state changes
+      const hudKey = `${result.chordParts.full}|${result.state.octaveDown}|${result.state.degreeIndex}|${result.muted}|${result.state.chordStyle}`;
+      if (hudKey !== lastHudKeyRef.current) {
+        lastHudKeyRef.current = hudKey;
+        setLiveChord(result.chordParts);
+        setLiveOctaveDown(result.state.octaveDown);
+        setLiveDegree(result.state.degreeIndex);
+        setLiveMuted(result.muted);
+        setLiveStyle(result.state.chordStyle);
+      }
 
       if (!result.active) {
         if (
@@ -352,7 +403,6 @@ export function ArChordsPage() {
       }
 
       if (result.changed) {
-        updateMaster({ lowpassCutoff: result.state.filterCutoff });
         triggerChordSound(
           result.frequencies,
           result.bassFrequency,
@@ -378,10 +428,11 @@ export function ArChordsPage() {
           setLoopSteps([...looperRef.current.getSteps()]);
         }
       } else if (playbackBehaviorRef.current === 'continuous' && !arpeggiatorRef.current) {
-        // Real-time 60fps volume & filter modulation while holding the chord
+        // Real-time 60fps volume, filter & vibrato modulation while holding the chord
         sharedAudioEngine.modulateSustainedChord(
           result.state.volume * master.volume,
           result.state.filterCutoff,
+          result.state.vibratoDepth,
         );
       }
     },
@@ -614,6 +665,22 @@ export function ArChordsPage() {
 
           drawHorizontalVuMeter(ctx, w, sharedAudioEngine.getFrequencyData());
           const waveCenterY = w >= 1024 ? h - 86 : h - 122;
+          if (uiMode !== 'keyboard' && showHandRaysRef.current) {
+            const tf = computeObjectCoverTransform(
+              video?.videoWidth || 640,
+              video?.videoHeight || 480,
+              w,
+              h,
+            );
+            drawHandToWaveConnections(
+              ctx,
+              handsRef.current,
+              tf,
+              waveCenterY,
+              activeColorRef.current,
+              liveHudRef.current.handsPresent ? 0.72 : 0.2,
+            );
+          }
           drawDepthWaveform({
             ctx,
             w,
@@ -687,6 +754,7 @@ export function ArChordsPage() {
   };
 
   const activeDegreeColor = liveMuted ? '#94a3b8' : (DEGREE_HEX[Math.min(6, Math.max(0, liveDegree))] ?? '#00e5ff');
+  activeColorRef.current = activeDegreeColor;
   const cycleKey = () => setKeyIdx((i) => (i + 1) % KEY_ROOTS.length);
   const cycleNotation = () => setNotation((n) => (n === 'standard' ? 'case' : 'standard'));
 
@@ -702,7 +770,13 @@ export function ArChordsPage() {
           <Button
             variant={looperEnabled ? 'secondary' : 'outline'}
             size="icon-sm"
-            onClick={() => setLooperEnabled((v) => !v)}
+            onClick={() =>
+              setLooperEnabled((v) => {
+                const next = !v;
+                if (next && window.innerWidth < 1024) setShowSettings(false);
+                return next;
+              })
+            }
             aria-label={looperEnabled ? 'Ocultar looper de acordes' : 'Mostrar looper de acordes'}
             title="Looper de progressão de acordes"
           >
@@ -711,7 +785,13 @@ export function ArChordsPage() {
           <Button
             variant={showSettings ? 'secondary' : 'outline'}
             size="icon-sm"
-            onClick={() => setShowSettings((v) => !v)}
+            onClick={() =>
+              setShowSettings((v) => {
+                const next = !v;
+                if (next && window.innerWidth < 1024) setLooperEnabled(false);
+                return next;
+              })
+            }
             aria-label="Configurações do Gesture Synth"
             title="Configurações (Som contínuo, timbre, wave, hold)"
           >
@@ -760,8 +840,8 @@ export function ArChordsPage() {
 
       <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 z-10 h-full w-full" />
 
-      {/* Centered mode switcher pill bar */}
-      <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-white/15 bg-black/75 p-1 backdrop-blur-md">
+      {/* Centered mode switcher pill bar (scroll-safe on narrow phones) */}
+      <div className="pointer-events-auto absolute left-1/2 top-2 z-30 flex max-w-[calc(100vw-16px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-xl border border-white/15 bg-black/78 p-1 backdrop-blur-md lg:top-3">
         {(
           [
             { id: 'gesture', label: 'Gesture', icon: Hand },
@@ -785,26 +865,32 @@ export function ArChordsPage() {
         ))}
       </div>
 
-      {/* Desktop Left Hand Visual Guide (matching reference video layout) */}
-      {showGuides && uiMode !== 'keyboard' ? (
-        <aside className="pointer-events-auto absolute left-3 top-3 z-20 hidden w-36 flex-col gap-1 rounded-2xl border border-white/12 bg-black/68 p-2 backdrop-blur-md lg:flex">
-          <div className="mb-1 flex items-center justify-between gap-1 border-b border-white/10 pb-1.5">
-            <button
-              type="button"
-              onClick={cycleKey}
-              className="cursor-pointer rounded bg-white/10 px-1.5 py-0.5 font-mono-tech text-[10px] font-bold text-cyan-200 hover:bg-white/20"
-            >
-              {KEY_ROOTS[keyIdx].name}
-            </button>
-            <button
-              type="button"
-              onClick={cycleNotation}
-              title="Alternar notação: Am/Dm vs a/d"
-              className="cursor-pointer rounded bg-white/10 px-1.5 py-0.5 font-mono-tech text-[9.5px] text-amber-200 hover:bg-white/20"
-            >
-              {notation === 'standard' ? 'Am' : 'a/d'}
-            </button>
-          </div>
+      {/* Draggable Gesture Guide (non-overlapping below mode bar on mobile) */}
+      <GestureGuidePanel
+        title={`${KEY_ROOTS[keyIdx].name} · Mão Esq.`}
+        visible={showGuides && uiMode !== 'keyboard'}
+        onClose={() => setShowGuides(false)}
+        defaultClassName="left-2 top-14 lg:left-3 lg:top-3"
+        className="w-40 sm:w-44"
+      >
+        <div className="mb-1 flex items-center justify-between gap-1 border-b border-white/10 pb-1.5">
+          <button
+            type="button"
+            onClick={cycleKey}
+            className="cursor-pointer rounded bg-white/10 px-1.5 py-0.5 font-mono-tech text-[10px] font-bold text-cyan-200 hover:bg-white/20"
+          >
+            {KEY_ROOTS[keyIdx].name}
+          </button>
+          <button
+            type="button"
+            onClick={cycleNotation}
+            title="Alternar notação: Am/Dm vs a/d"
+            className="cursor-pointer rounded bg-white/10 px-1.5 py-0.5 font-mono-tech text-[9.5px] text-amber-200 hover:bg-white/20"
+          >
+            {notation === 'standard' ? 'Am' : 'a/d'}
+          </button>
+        </div>
+        <div className="flex flex-col gap-0.5">
           {LEFT_POSE_GUIDE.map((item) => (
             <HandPoseIcon
               key={item.label}
@@ -817,15 +903,18 @@ export function ArChordsPage() {
               active={item.deg === -1 ? liveMuted : !liveMuted && liveDegree === item.deg}
             />
           ))}
-        </aside>
-      ) : null}
+        </div>
+      </GestureGuidePanel>
 
-      {/* Desktop Right Hand Visual Guide (under top-right VU meter) */}
-      {showGuides && uiMode !== 'keyboard' ? (
-        <aside className="pointer-events-auto absolute right-3 top-24 z-20 hidden w-36 flex-col gap-1 rounded-2xl border border-white/12 bg-black/68 p-2 backdrop-blur-md lg:flex">
-          <div className="border-b border-white/10 pb-1 text-center font-mono-tech text-[9.5px] uppercase tracking-wider text-slate-400">
-            Mão Direita
-          </div>
+      {/* Draggable Right Hand Guide (desktop) */}
+      <GestureGuidePanel
+        title="Mão Direita"
+        visible={showGuides && uiMode !== 'keyboard'}
+        onClose={() => setShowGuides(false)}
+        defaultClassName="right-3 top-24"
+        className="hidden w-40 sm:w-44 lg:flex"
+      >
+        <div className="flex flex-col gap-0.5">
           {RIGHT_POSE_GUIDE.map((item) => (
             <HandPoseIcon
               key={item.label}
@@ -843,8 +932,8 @@ export function ArChordsPage() {
               }
             />
           ))}
-        </aside>
-      ) : null}
+        </div>
+      </GestureGuidePanel>
 
       {/* Draggable Gesture Synth Settings Popover */}
       {showSettings ? (
@@ -887,7 +976,7 @@ export function ArChordsPage() {
           {playbackBehavior === 'continuous' ? (
             <div className="flex flex-col gap-1.5">
               <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
-                Timbre Contínuo
+                Timbre Principal (A)
               </span>
               <div className="grid grid-cols-2 gap-1">
                 {GESTURE_TIMBRE_OPTIONS.map((opt) => (
@@ -907,18 +996,75 @@ export function ArChordsPage() {
                   </button>
                 ))}
               </div>
+
+              <div className="mt-1 flex items-center justify-between gap-2">
+                <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
+                  Crossfade Tilt (B)
+                </span>
+                <select
+                  value={secondaryTimbre}
+                  onChange={(e) => setSecondaryTimbre(e.target.value as GestureTimbre)}
+                  className="rounded border border-white/15 bg-black/70 px-1.5 py-0.5 text-[10.5px] text-white"
+                >
+                  {GESTURE_TIMBRE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
             </div>
           ) : null}
 
+          {/* Scale modes */}
+          <div className="flex flex-col gap-1">
+            <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
+              Modo / Escala
+            </span>
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  { id: 'major', label: 'Maior' },
+                  { id: 'minor', label: 'Menor' },
+                  { id: 'dorian', label: 'Dórico' },
+                  { id: 'lydian', label: 'Lídio' },
+                  { id: 'harmonicMinor', label: 'Men. Harm.' },
+                ] as const
+              ).map((sc) => (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => setQuality(sc.id)}
+                  className={cn(
+                    'cursor-pointer rounded border px-1.5 py-1 text-[10px] font-medium transition-colors',
+                    quality === sc.id
+                      ? 'border-fuchsia-400/60 bg-fuchsia-500/20 text-fuchsia-100'
+                      : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10',
+                  )}
+                >
+                  {sc.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Quick toggles */}
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid max-h-48 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 studio-scroll">
             {(
               [
                 { label: 'Hold / Latch', active: holdLatch, onClick: () => setHoldLatch((v) => !v) },
                 { label: 'Auto Bass', active: autoBass, onClick: () => setAutoBass((v) => !v) },
+                { label: 'Voice Lead', active: voiceLeading, onClick: () => setVoiceLeading((v) => !v) },
+                { label: 'Strum Hum.', active: humanStrum, onClick: () => setHumanStrum((v) => !v) },
+                { label: 'Textura Org.', active: organicTexture, onClick: () => setOrganicTexture((v) => !v) },
+                { label: 'Crossfade B', active: tiltCrossfade, onClick: () => setTiltCrossfade((v) => !v) },
+                { label: 'Dinâmica Y', active: yDynamics, onClick: () => setYDynamics((v) => !v) },
+                { label: 'Inversões X', active: xInversions, onClick: () => setXInversions((v) => !v) },
+                { label: 'Vibrato', active: pinchVibrato, onClick: () => setPinchVibrato((v) => !v) },
+                { label: 'Velocity ΔY', active: velocityTracking, onClick: () => setVelocityTracking((v) => !v) },
+                { label: 'Empréstimo', active: modalBorrowing, onClick: () => setModalBorrowing((v) => !v) },
+                { label: 'Raios Mão', active: showHandRays, onClick: () => setShowHandRays((v) => !v) },
                 { label: 'Arpeggiator', active: arpeggiator, onClick: () => setArpeggiator((v) => !v) },
                 { label: 'Waveform', active: showWaveform, onClick: () => setShowWaveform((v) => !v) },
-                { label: 'Cifra Colorida', active: colorizeChord, onClick: () => setColorizeChord((v) => !v) },
+                { label: 'Cifra Color.', active: colorizeChord, onClick: () => setColorizeChord((v) => !v) },
                 { label: 'Looper', active: looperEnabled, onClick: () => setLooperEnabled((v) => !v) },
                 { label: 'Tilt Esq.', active: leftTiltMode, onClick: () => setLeftTiltMode((v) => !v) },
                 { label: 'Atmosfera', active: atmosphere, onClick: () => setAtmosphere((v) => !v) },
@@ -930,7 +1076,7 @@ export function ArChordsPage() {
                 type="button"
                 onClick={item.onClick}
                 className={cn(
-                  'cursor-pointer rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors',
+                  'cursor-pointer rounded-lg border px-2 py-1.5 text-[10.5px] font-medium transition-colors',
                   item.active
                     ? 'border-emerald-400/50 bg-emerald-500/18 text-emerald-100'
                     : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white',
@@ -940,102 +1086,49 @@ export function ArChordsPage() {
               </button>
             ))}
           </div>
+          <AudioBoostControl
+            volume={master.volume}
+            onChangeVolume={(v) => updateMaster({ volume: v })}
+            accent="#00e5ff"
+          />
         </DraggablePanel>
       ) : null}
 
-      {/* Optional Chord Progression Looper Bar */}
-      {looperEnabled ? (
-        <div className="pointer-events-auto absolute left-1/2 top-14 z-30 flex w-[min(92vw,520px)] -translate-x-1/2 flex-col gap-2 rounded-2xl border border-white/15 bg-black/78 p-2.5 backdrop-blur-md">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <Repeat className={cn('size-3.5', loopPlaying ? 'text-emerald-400' : 'text-slate-400')} />
-              <span className="font-mono-tech text-[10.5px] font-semibold uppercase tracking-wider text-slate-200">
-                Looper {loopDurationMs > 0 ? `(${(loopDurationMs / 1000).toFixed(1)}s)` : ''}
-              </span>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={toggleLoopRecord}
-                className={cn(
-                  'flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 font-mono-tech text-[10px] font-semibold',
-                  loopRecording
-                    ? 'border-rose-400 bg-rose-500/30 text-rose-100'
-                    : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/15',
-                )}
-              >
-                {loopRecording ? <Square className="size-2.5 fill-current" /> : <Circle className="size-2.5" />}
-                {loopRecording ? 'Parar' : 'Gravar'}
-              </button>
-              <button
-                type="button"
-                onClick={toggleLoopPlay}
-                disabled={loopSteps.length === 0}
-                className={cn(
-                  'flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 font-mono-tech text-[10px] font-semibold disabled:cursor-not-allowed disabled:opacity-40',
-                  loopPlaying
-                    ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
-                    : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/15',
-                )}
-              >
-                {loopPlaying ? <Square className="size-2.5 fill-current" /> : <Play className="size-2.5" />}
-                {loopPlaying ? 'Pausar' : 'Loop'}
-              </button>
-              <button
-                type="button"
-                onClick={clearLoop}
-                disabled={loopSteps.length === 0 && !loopRecording}
-                className="cursor-pointer rounded-md border border-white/15 bg-white/5 p-1 text-slate-300 hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-40"
-                title="Limpar loop"
-                aria-label="Limpar loop"
-              >
-                <Trash2 className="size-3" />
-              </button>
-            </div>
-          </div>
-
-          {loopSteps.length > 0 ? (
-            <>
-              <div className="flex flex-wrap gap-1">
-                {loopSteps.map((s) => {
-                  const col = DEGREE_HEX[Math.min(6, Math.max(0, s.degreeIndex))] ?? '#00e5ff';
-                  const isNow = activeLoopStepId === s.id && loopPlaying;
-                  return (
-                    <span
-                      key={s.id}
-                      style={{
-                        borderColor: isNow ? col : `${col}55`,
-                        backgroundColor: isNow ? `${col}33` : `${col}14`,
-                        color: isNow ? '#ffffff' : col,
-                      }}
-                      className="rounded border px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold"
-                    >
-                      {s.chordParts.full}
-                    </span>
-                  );
-                })}
-              </div>
-              {loopDurationMs > 0 ? (
-                <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
-                  <div
-                    className="h-full transition-[width] duration-75"
-                    style={{
-                      width: `${Math.round(loopProgress * 100)}%`,
-                      backgroundColor: activeDegreeColor,
-                    }}
-                  />
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <span className="text-[10.5px] text-slate-400">
-              {loopRecording
-                ? 'Toque seus acordes agora (ex.: F → E → Am → Dm) e clique em Parar.'
-                : 'Clique em Gravar para criar uma base contínua de acordes e cantar/tocar por cima.'}
-            </span>
-          )}
-        </div>
-      ) : null}
+      {/* Optional 4-layer Multi-Track Chord Progression Looper Bar */}
+      <ChordLooperBar
+        visible={looperEnabled}
+        recording={loopRecording}
+        playing={loopPlaying}
+        durationMs={loopDurationMs}
+        progress={loopProgress}
+        steps={loopSteps}
+        activeStepId={activeLoopStepId}
+        activeColor={activeDegreeColor}
+        layers={layersSnap}
+        activeLayerIdx={activeLayerIdx}
+        onSelectLayer={(idx) => {
+          setActiveLayerIdx(idx);
+          const layer = multiLooperRef.current.getLayer(idx);
+          looperRef.current = layer;
+          setLoopSteps([...layer.getSteps()]);
+          setLoopDurationMs(layer.getDurationMs());
+          setLoopRecording(layer.isRecording());
+          setLayersSnap(multiLooperRef.current.getSnapshot());
+        }}
+        onToggleLayerMute={(idx) => {
+          multiLooperRef.current.toggleMute(idx);
+          setLayersSnap(multiLooperRef.current.getSnapshot());
+        }}
+        onToggleRecord={() => {
+          toggleLoopRecord();
+          setLayersSnap(multiLooperRef.current.getSnapshot());
+        }}
+        onTogglePlay={toggleLoopPlay}
+        onClear={() => {
+          clearLoop();
+          setLayersSnap(multiLooperRef.current.getSnapshot());
+        }}
+      />
 
       {/* Centered chord display sitting inside the ribbon waveform gap */}
       <div

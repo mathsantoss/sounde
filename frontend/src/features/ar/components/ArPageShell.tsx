@@ -64,7 +64,7 @@ export function ArPageShell({
           ))}
         </nav>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto max-w-[68vw] sm:max-w-none sm:gap-1.5">
           <Badge
             variant={delegate ? 'success' : 'outline'}
             className="hidden min-w-[44px] justify-center font-mono-tech sm:inline-flex"

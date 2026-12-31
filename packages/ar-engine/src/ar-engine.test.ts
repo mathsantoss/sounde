@@ -14,7 +14,7 @@ import { segmentsIntersect, velocityCurve } from './geometry.js';
 import { ArChordsEngine } from './modes/arChordsEngine.js';
 import { ArDrumsEngine } from './modes/arDrumsEngine.js';
 import { ArStringsEngine } from './modes/arStringsEngine.js';
-import { GestureSynthEngine } from './modes/gestureSynthEngine.js';
+import { GestureSynthEngine, applyVoiceLeading } from './modes/gestureSynthEngine.js';
 
 test('segmentsIntersect catches fast crossing without tunneling', () => {
   assert.equal(segmentsIntersect(100, 10, 100, 200, 20, 100, 200, 100), true);
@@ -132,4 +132,18 @@ test('GestureSynthEngine recognizes VI (rock 🤘), VII (ILY 🤟), thumb 8vb an
   engine.setNotation('case');
   const caseParts = engine.getChordParts(5, 'major', 'triad');
   assert.equal(caseParts.base, 'a');
+});
+
+test('applyVoiceLeading minimizes octave jumps and supports Dorian/Lydian/Harmonic Minor', () => {
+  const prev = [261.63, 329.63, 392.0]; // C4 E4 G4
+  const nextHigh = [587.33, 739.99, 880.0]; // D5 F#5 A5
+  const led = applyVoiceLeading(prev, nextHigh);
+  assert.ok(led.every((f) => f >= 200 && f <= 520), `Expected voice-led freqs near C4-G4, got ${led.join(', ')}`);
+
+  const engine = new GestureSynthEngine();
+  engine.setKeyIndex(0);
+  const dorian = engine.buildChordForDegree(3, { quality: 'dorian' });
+  assert.equal(dorian.parts.roman, 'IV');
+  const lydian = engine.buildChordForDegree(0, { quality: 'lydian' });
+  assert.equal(lydian.parts.roman, 'I');
 });

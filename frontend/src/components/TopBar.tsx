@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AUTO_AUDIO_TRACKS, formatFrequency } from '@sounde/shared';
 import {
@@ -7,7 +8,9 @@ import {
   Circle,
   FolderOpen,
   Guitar,
+  ListMusic,
   Maximize2,
+  Menu,
   PanelLeft,
   PanelRight,
   Pause,
@@ -19,8 +22,10 @@ import {
   Waves,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { useStudioStore } from '@/store/useStudioStore';
 
 export interface TopBarProps {
@@ -38,6 +43,7 @@ export function TopBar({
   onShare,
   onEnterZen,
 }: TopBarProps) {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const audioReady = useStudioStore((s) => s.audioReady);
   const apiOnline = useStudioStore((s) => s.apiOnline);
   const apiLatencyMs = useStudioStore((s) => s.apiLatencyMs);
@@ -110,119 +116,126 @@ export function TopBar({
         )}
       </div>
 
-      {/* Actions */}
+      {/* Actions — compact on mobile (overflow drawer) so ZERO buttons clip */}
       <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-        {/* Reserved-width API badge to prevent CLS when health check resolves */}
-        <div
-          title={
-            apiOnline
-              ? `Sincronização em nuvem ativa${apiLatencyMs !== null ? ` (${apiLatencyMs} ms)` : ''}`
-              : 'Suas cenas estão sendo salvas neste dispositivo'
-          }
-          className={`hidden min-w-[88px] items-center justify-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-medium xl:flex ${
-            apiOnline
-              ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
-              : 'border-amber-400/25 bg-amber-400/10 text-amber-300'
-          }`}
-        >
-          {apiOnline ? <Wifi className="size-3 shrink-0" /> : <WifiOff className="size-3 shrink-0" />}
-          <span>{apiOnline ? 'API' : 'Local'}</span>
-          {apiOnline && apiLatencyMs !== null ? (
-            <span className="font-mono-tech text-emerald-200/85">· {apiLatencyMs}ms</span>
-          ) : null}
+        {/* Desktop-only quick links & tools */}
+        <div className="hidden items-center gap-1.5 lg:flex">
+          <div
+            title={
+              apiOnline
+                ? `Sincronização em nuvem ativa${apiLatencyMs !== null ? ` (${apiLatencyMs} ms)` : ''}`
+                : 'Suas cenas estão sendo salvas neste dispositivo'
+            }
+            className={`hidden min-w-[88px] items-center justify-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-medium xl:flex ${
+              apiOnline
+                ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
+                : 'border-amber-400/25 bg-amber-400/10 text-amber-300'
+            }`}
+          >
+            {apiOnline ? <Wifi className="size-3 shrink-0" /> : <WifiOff className="size-3 shrink-0" />}
+            <span>{apiOnline ? 'API' : 'Local'}</span>
+            {apiOnline && apiLatencyMs !== null ? (
+              <span className="font-mono-tech text-emerald-200/85">· {apiLatencyMs}ms</span>
+            ) : null}
+          </div>
+
+          <Button
+            variant="outline"
+            size="sm"
+            asChild
+            className="border-emerald-400/35 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/22"
+          >
+            <Link to="/composer" title="Composer: Criar e editar músicas + Import/Export .mid">
+              <ListMusic data-icon="inline-start" />
+              <span>Composer</span>
+            </Link>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            asChild
+            className="border-cyan-400/35 bg-cyan-500/12 text-cyan-200 hover:bg-cyan-500/22"
+          >
+            <Link to="/lab" title="Sound Lab: Sampling, Waveforms, FM e Beats">
+              <Activity data-icon="inline-start" />
+              <span>Lab</span>
+            </Link>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            asChild
+            className="border-amber-400/35 bg-amber-400/12 text-amber-200 hover:bg-amber-400/22"
+          >
+            <Link to="/instrumentos" title="Instrumentos: Guitarra, Violão e Baixo">
+              <Guitar data-icon="inline-start" />
+              <span>Instrumentos</span>
+            </Link>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            asChild
+            className="border-fuchsia-400/35 bg-fuchsia-500/12 text-fuchsia-200 hover:bg-fuchsia-500/22"
+          >
+            <Link to="/gestos" title="Estúdio de Gestos (Cordas, Synth e Bateria)">
+              <Camera data-icon="inline-start" />
+              <span>Gestos</span>
+            </Link>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onToggleRecord}
+            aria-label={recording ? 'Parar gravação e baixar WAV' : 'Gravar sessão em WAV'}
+            className={`min-w-[68px] ${
+              recording
+                ? 'animate-pulse border-rose-400/60 bg-rose-500/25 text-rose-200'
+                : 'hover:border-rose-400/40 hover:text-rose-200'
+            }`}
+          >
+            <Circle className={recording ? 'fill-rose-400 text-rose-400' : ''} data-icon="inline-start" />
+            <span>{recording ? 'Parar' : 'REC'}</span>
+          </Button>
+
+          <Button variant="outline" size="icon-sm" onClick={onShare} aria-label="Compartilhar cena">
+            {shareCopied ? <Check className="text-emerald-300" /> : <Share2 />}
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void toggleAutoPlay()}
+            title={activeTrack ? `Trilha: ${activeTrack.name}` : 'Áudio automático'}
+            className={`min-w-[78px] ${
+              autoPlaying
+                ? 'border-emerald-400/50 bg-emerald-400/18 text-emerald-200'
+                : 'hover:border-emerald-400/35'
+            }`}
+          >
+            {autoPlaying ? (
+              <Pause className="fill-current" data-icon="inline-start" />
+            ) : (
+              <Play className="fill-current text-emerald-300" data-icon="inline-start" />
+            )}
+            <span>{autoPlaying ? 'Pausar' : 'Auto'}</span>
+          </Button>
+
+          <Button variant="outline" size="sm" asChild>
+            <Link to="/cenas" aria-label="Abrir biblioteca de cenas">
+              <FolderOpen className="text-cyan-300" data-icon="inline-start" />
+              <span>Cenas</span>
+            </Link>
+          </Button>
+
+          <ThemeSwitcher compact />
         </div>
 
-        {/* Dedicated /instrumentos route (renamed from "Braço") */}
-        <Button
-          variant="outline"
-          size="sm"
-          asChild
-          className="border-amber-400/35 bg-amber-400/12 text-amber-200 hover:bg-amber-400/22"
-        >
-          <Link
-            to="/instrumentos"
-            aria-label="Abrir Instrumentos (guitarra, violão e baixo)"
-            title="Instrumentos: Guitarra, Violão e Baixo"
-          >
-            <Guitar data-icon="inline-start" />
-            <span className="hidden sm:inline">Instrumentos</span>
-          </Link>
-        </Button>
-
-        {/* Dedicated /ar hub route */}
-        <Button
-          variant="outline"
-          size="sm"
-          asChild
-          className="border-fuchsia-400/35 bg-fuchsia-500/12 text-fuchsia-200 hover:bg-fuchsia-500/22"
-        >
-          <Link
-            to="/gestos"
-            aria-label="Abrir Estúdio de Gestos"
-            title="Estúdio de Gestos (Cordas, Gesture Synth e Bateria)"
-          >
-            <Camera data-icon="inline-start" />
-            <span className="hidden sm:inline">Gestos</span>
-          </Link>
-        </Button>
-
-        {/* WAV Recorder (fixed min-width to prevent shift between REC/Parar) */}
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onToggleRecord}
-          aria-label={recording ? 'Parar gravação e baixar WAV' : 'Gravar sessão em WAV'}
-          title={recording ? 'Parar e baixar gravação .wav' : 'Gravar sessão em .wav'}
-          className={`hidden min-w-[36px] sm:inline-flex lg:min-w-[68px] ${
-            recording
-              ? 'animate-pulse border-rose-400/60 bg-rose-500/25 text-rose-200'
-              : 'hover:border-rose-400/40 hover:text-rose-200'
-          }`}
-        >
-          <Circle className={recording ? 'fill-rose-400 text-rose-400' : ''} data-icon="inline-start" />
-          <span className="hidden lg:inline">{recording ? 'Parar' : 'REC'}</span>
-        </Button>
-
-        <Button
-          variant="outline"
-          size="icon-sm"
-          onClick={onShare}
-          aria-label="Copiar link compartilhável da cena"
-          title="Copiar link desta cena"
-          className="hidden md:inline-flex"
-        >
-          {shareCopied ? <Check className="text-emerald-300" /> : <Share2 />}
-        </Button>
-
-        {/* Auto-audio quick toggle (fixed min-width prevents shift between Auto/Pausar) */}
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void toggleAutoPlay()}
-          aria-label={autoPlaying ? 'Pausar trilha automática' : 'Tocar trilha automática'}
-          title={activeTrack ? `Trilha: ${activeTrack.name}` : 'Áudio automático'}
-          className={`min-w-[36px] sm:min-w-[78px] ${
-            autoPlaying
-              ? 'border-emerald-400/50 bg-emerald-400/18 text-emerald-200'
-              : 'hover:border-emerald-400/35'
-          }`}
-        >
-          {autoPlaying ? (
-            <Pause className="fill-current" data-icon="inline-start" />
-          ) : (
-            <Play className="fill-current text-emerald-300" data-icon="inline-start" />
-          )}
-          <span className="hidden sm:inline">{autoPlaying ? 'Pausar' : 'Auto'}</span>
-        </Button>
-
-        {/* Dedicated /cenas route */}
-        <Button variant="outline" size="sm" asChild>
-          <Link to="/cenas" aria-label="Abrir biblioteca de cenas">
-            <FolderOpen className="text-cyan-300" data-icon="inline-start" />
-            <span className="hidden sm:inline">Cenas</span>
-          </Link>
-        </Button>
-
+        {/* Always-visible primary actions (both mobile & desktop) */}
         <Button
           variant="glow"
           size="sm"
@@ -240,7 +253,7 @@ export function TopBar({
           onClick={stopAll}
           title="Parar som"
           aria-label="Parar som"
-          className="hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200"
+          className="hidden sm:inline-flex hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200"
         >
           <Square className="fill-current" />
         </Button>
@@ -251,7 +264,7 @@ export function TopBar({
           onClick={resetStudio}
           title="Restaurar padrão"
           aria-label="Restaurar padrão"
-          className="hover:border-amber-400/45 hover:bg-amber-400/15 hover:text-amber-200"
+          className="hidden lg:inline-flex hover:border-amber-400/45 hover:bg-amber-400/15 hover:text-amber-200"
         >
           <RotateCcw />
         </Button>
@@ -262,12 +275,11 @@ export function TopBar({
           onClick={onEnterZen}
           title="Modo Zen em tela cheia (atalho: Z)"
           aria-label="Modo Zen"
-          className="hidden sm:inline-flex"
+          className="hidden lg:inline-flex"
         >
           <Maximize2 />
         </Button>
 
-        {/* Keep audio status button in fixed slot to prevent layout shift */}
         <Button
           variant={audioReady ? 'outline' : 'default'}
           size="icon-sm"
@@ -292,7 +304,125 @@ export function TopBar({
         >
           <PanelRight />
         </Button>
+
+        {/* Mobile/Tablet overflow menu button */}
+        <Button
+          variant={mobileMenuOpen ? 'secondary' : 'outline'}
+          size="icon-sm"
+          onClick={() => setMobileMenuOpen((v) => !v)}
+          aria-label="Abrir menu completo"
+          className="lg:hidden"
+        >
+          {mobileMenuOpen ? <X /> : <Menu />}
+        </Button>
       </div>
+
+      {/* Mobile Full Navigation & Actions Drawer (44px min tap targets!) */}
+      {mobileMenuOpen ? (
+        <div
+          className="fixed inset-0 top-14 z-50 flex flex-col bg-black/70 backdrop-blur-sm lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="glass-panel studio-scroll flex max-h-[calc(100dvh-70px)] flex-col gap-3 overflow-y-auto border-x-0 border-t-0 p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <Link
+                to="/gestos"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-fuchsia-400/35 bg-fuchsia-500/15 px-3 text-xs font-semibold text-fuchsia-100"
+              >
+                <Camera className="size-4" /> Gestos AR
+              </Link>
+              <Link
+                to="/composer"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 text-xs font-semibold text-emerald-100"
+              >
+                <ListMusic className="size-4" /> Composer
+              </Link>
+              <Link
+                to="/lab"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-cyan-400/35 bg-cyan-500/15 px-3 text-xs font-semibold text-cyan-100"
+              >
+                <Activity className="size-4" /> Sound Lab
+              </Link>
+              <Link
+                to="/instrumentos"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-400/15 px-3 text-xs font-semibold text-amber-100"
+              >
+                <Guitar className="size-4" /> Instrumentos
+              </Link>
+              <Link
+                to="/cenas"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-semibold text-slate-100"
+              >
+                <FolderOpen className="size-4 text-cyan-300" /> Cenas
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  void toggleAutoPlay();
+                  setMobileMenuOpen(false);
+                }}
+                className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-semibold text-slate-100"
+              >
+                {autoPlaying ? <Pause className="size-4 text-emerald-300" /> : <Play className="size-4 text-emerald-300" />}
+                {autoPlaying ? 'Pausar Auto' : 'Tocar Auto'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleRecord();
+                  setMobileMenuOpen(false);
+                }}
+                className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 text-xs font-semibold text-rose-100"
+              >
+                <Circle className={recording ? 'size-4 fill-current' : 'size-4'} />
+                {recording ? 'Parar WAV' : 'Gravar WAV'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAll();
+                  setMobileMenuOpen(false);
+                }}
+                className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-semibold text-slate-100"
+              >
+                <Square className="size-4 fill-current" /> Parar Tudo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onShare();
+                  setMobileMenuOpen(false);
+                }}
+                className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-semibold text-slate-100"
+              >
+                <Share2 className="size-4" /> Compartilhar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resetStudio();
+                  setMobileMenuOpen(false);
+                }}
+                className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-semibold text-slate-100"
+              >
+                <RotateCcw className="size-4 text-amber-300" /> Restaurar
+              </button>
+            </div>
+
+            <div className="border-t border-white/10 pt-3">
+              <ThemeSwitcher />
+            </div>
+          </div>
+        </div>
+      ) : null}
     </header>
   );
 }

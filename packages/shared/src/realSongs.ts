@@ -160,6 +160,60 @@ export const REAL_SONGS: RealSongPreset[] = [
     ],
   },
   {
+    id: 'bach-prelude-c',
+    name: 'Prelude in C (BWV 846)',
+    composer: 'J.S. Bach',
+    keySignature: 'C Maior',
+    mood: 'Clássico',
+    bpm: 76,
+    loopBeats: 32,
+    color: '#00e5ff',
+    description: 'Arpejos cristalinos do Cravo Bem Temperado — ideal para cordas neon e voice leading.',
+    ambience: 'none',
+    referencePitch: 440,
+    recommendedMaster: { reverbMix: 0.52, delayMix: 0.14, lowpassCutoff: 15800 },
+    stringFrequencies: [
+      { label: 'C4', frequency: 261.63 },
+      { label: 'E4', frequency: 329.63 },
+      { label: 'G4', frequency: 392.0 },
+      { label: 'C5', frequency: 523.25 },
+      { label: 'E5', frequency: 659.25 },
+      { label: 'D4', frequency: 293.66 },
+      { label: 'A4', frequency: 440.0 },
+      { label: 'F4', frequency: 349.23 },
+      { label: 'B3', frequency: 246.94 },
+    ],
+    steps: (() => {
+      // 8 iconic measures of Bach's Prelude in C major (C -> Dm7/C -> G7/B -> C -> Am/C -> D7/C -> G/B -> Cmaj7/B)
+      const bars: number[][] = [
+        [261.63, 329.63, 392.0, 523.25, 659.25],
+        [261.63, 293.66, 440.0, 587.33, 698.46],
+        [246.94, 293.66, 392.0, 587.33, 698.46],
+        [261.63, 329.63, 392.0, 523.25, 659.25],
+        [261.63, 329.63, 440.0, 659.25, 880.0],
+        [261.63, 293.66, 369.99, 440.0, 587.33],
+        [246.94, 293.66, 392.0, 587.33, 783.99],
+        [246.94, 261.63, 329.63, 392.0, 523.25],
+      ];
+      const pattern = [0, 1, 2, 3, 4, 2, 3, 4];
+      const out: RealSongPreset['steps'] = [];
+      bars.forEach((chord, bi) => {
+        pattern.forEach((idx, pi) => {
+          const freq = chord[idx];
+          out.push({
+            beat: bi * 4 + pi * 0.5,
+            frequency: freq,
+            velocity: pi === 0 ? 0.68 : 0.56,
+            duration: pi === 0 ? 3.8 : 1.6,
+            waveform: pi === 0 ? 'sine' : 'harmonic',
+            pan: Number((((idx / 4) - 0.5) * 0.5).toFixed(2)),
+          });
+        });
+      });
+      return out;
+    })(),
+  },
+  {
     id: 'chopin-nocturne',
     name: 'Nocturne Op.9 No.2',
     composer: 'Chopin',

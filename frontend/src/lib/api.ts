@@ -1,9 +1,12 @@
 import {
   BUILT_IN_SCENES,
+  REAL_SONGS,
   StudioSceneSchema,
   type CreateScenePayload,
+  type RealSongPreset,
   type StudioScene,
 } from '@sounde/shared';
+import { loadCustomSongs, saveCustomSong } from '@/features/audio/customSongsStorage';
 
 const LOCAL_STORAGE_KEY = 'sounde_custom_scenes_v1';
 
@@ -38,6 +41,50 @@ export interface ApiResult<T> {
 export interface HealthStatus {
   online: boolean;
   latencyMs: number | null;
+}
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+/**
+ * Resilient fetch wrapper with timeout, typed error normalization, and
+ * in-flight GET request deduplication.
+ */
+export async function apiFetch<T>(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 2800,
+): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (method === 'GET' && inFlightGets.has(url)) {
+    return inFlightGets.get(url) as Promise<T>;
+  }
+
+  const exec = (async () => {
+    const res = await fetch(url, {
+      ...init,
+      signal: init.signal ?? AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `HTTP ${res.status} on ${url}`);
+    }
+    return (await res.json()) as T;
+  })();
+
+  if (method === 'GET') {
+    inFlightGets.set(url, exec);
+    exec.finally(() => inFlightGets.delete(url)).catch(() => undefined);
+  }
+  return exec;
 }
 
 export async function checkApiHealth(): Promise<HealthStatus> {
@@ -103,4 +150,40 @@ export async function deleteScene(id: string): Promise<'api' | 'local'> {
   const filtered = readLocalScenes().filter((s) => s.id !== id);
   writeLocalScenes(filtered);
   return 'local';
+}
+
+export async function fetchSongs(): Promise<ApiResult<RealSongPreset[]>> {
+  try {
+    const json = await apiFetch<{ songs: RealSongPreset[] }>('/api/songs', {}, 2400);
+    return { data: json.songs, source: 'api' };
+  } catch {
+    return { data: [...loadCustomSongs(), ...REAL_SONGS], source: 'local' };
+  }
+}
+
+export async function createSong(song: RealSongPreset): Promise<ApiResult<RealSongPreset>> {
+  saveCustomSong(song);
+  try {
+    const json = await apiFetch<{ song: RealSongPreset }>(
+      '/api/songs',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(song),
+      },
+      3000,
+    );
+    return { data: json.song, source: 'api' };
+  } catch {
+    return { data: song, source: 'local' };
+  }
+}
+
+export async function deleteSong(id: string): Promise<'api' | 'local'> {
+  try {
+    await apiFetch(`/api/songs/${encodeURIComponent(id)}`, { method: 'DELETE' }, 2500);
+    return 'api';
+  } catch {
+    return 'local';
+  }
 }

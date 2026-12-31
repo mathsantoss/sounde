@@ -1,22 +1,49 @@
 import { frequencyToNeonHex, frequencyToNoteInfo } from '@sounde/shared';
 import type { FingerName, TrackingHandSnapshot } from '../HandTrackingController.js';
+import {
+  KEY_NOTE_NAMES,
+  KEY_ROOTS,
+  KEY_SEMITONES,
+  ROMAN_DEGREES,
+  ROMAN_MINOR_DEGREES,
+  SCALE_INTERVAL_MAP,
+  SCALE_MAJOR_DEGREES,
+  applyVoiceLeading,
+  chordNoteCount,
+  type ChordStyle,
+  type ScaleQuality,
+} from '../music/chordTheory.js';
+
+export {
+  KEY_ROOTS,
+  ROMAN_DEGREES,
+  applyVoiceLeading,
+  chordNoteCount,
+  type ChordStyle,
+  type ScaleQuality,
+};
 
 export type GestureSynthMode = 'gesture' | 'theremin' | 'monopiano';
-export type ChordStyle =
-  | 'triad'
-  | 'major1stInv'
-  | '7th'
-  | '9th'
-  | 'power'
-  | 'maj7'
-  | 'dom7'
-  | 'sus2'
-  | 'sus4'
-  | 'add9'
-  | 'dim';
-export type ScaleQuality = 'major' | 'minor';
 export type ChordNotation = 'standard' | 'case';
 export type InputSource = 'camera' | 'keyboard';
+
+export interface GestureExpressionConfig {
+  yDynamicsBrightness: boolean;
+  xInversions: boolean;
+  pinchVibrato: boolean;
+  velocityTracking: boolean;
+  voiceLeading: boolean;
+  modalBorrowing: boolean;
+}
+
+export const DEFAULT_EXPRESSION_CONFIG: GestureExpressionConfig = {
+  yDynamicsBrightness: true,
+  xInversions: false,
+  pinchVibrato: true,
+  velocityTracking: true,
+  voiceLeading: true,
+  modalBorrowing: false,
+};
 
 export interface HandFrameHand {
   fingerCount: number;
@@ -47,6 +74,10 @@ export interface GestureSynthState {
   autoBass: boolean;
   rightTilt: number;
   noteCount: number;
+  vibratoDepth: number; // 0..1
+  attackVelocity: number; // 0.25..1
+  attackSec: number; // 0.025..0.24
+  strumDirection: 'up' | 'down';
 }
 
 export interface ChordDisplayParts {
@@ -72,30 +103,6 @@ export interface GestureSynthFrameResult {
   thereminVol?: number;
 }
 
-export const KEY_ROOTS: Array<{ name: string; hz: number }> = [
-  { name: 'C', hz: 130.81 },
-  { name: 'C#', hz: 138.59 },
-  { name: 'D', hz: 146.83 },
-  { name: 'Eb', hz: 155.56 },
-  { name: 'E', hz: 164.81 },
-  { name: 'F', hz: 174.61 },
-  { name: 'F#', hz: 185.0 },
-  { name: 'G', hz: 196.0 },
-  { name: 'Ab', hz: 207.65 },
-  { name: 'A', hz: 220.0 },
-  { name: 'Bb', hz: 233.08 },
-  { name: 'B', hz: 246.94 },
-];
-
-export const ROMAN_DEGREES = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'] as const;
-const ROMAN_MINOR_DEGREES = ['i', 'ii°', 'III', 'iv', 'v', 'VI', 'VII'] as const;
-const KEY_NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'] as const;
-const KEY_SEMITONES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
-
-const MAJOR_SCALE_INTERVALS = [0, 2, 4, 5, 7, 9, 11] as const;
-const MINOR_SCALE_INTERVALS = [0, 2, 3, 5, 7, 8, 10] as const;
-const NATURAL_MAJOR_QUALITIES: boolean[] = [true, false, false, true, true, false, false];
-
 const FINGER_TO_DEGREE: Record<number, number> = {
   0: 0,
   1: 0,
@@ -107,20 +114,6 @@ const FINGER_TO_DEGREE: Record<number, number> = {
 
 const HOLD_MS = 85;
 const PRESENCE_FRAMES = 3;
-
-export function chordNoteCount(style: ChordStyle): number {
-  switch (style) {
-    case '7th':
-    case 'maj7':
-    case 'dom7':
-    case 'add9':
-      return 4;
-    case '9th':
-      return 5;
-    default:
-      return 3;
-  }
-}
 
 export function snapshotsToHandFrame(hands: TrackingHandSnapshot[]): HandFrame {
   let left: HandFrameHand | null = null;
@@ -183,8 +176,13 @@ export class GestureSynthEngine {
   private arpeggiator = false;
   private autoBass = true;
   private notation: ChordNotation = 'standard';
+  private expression: GestureExpressionConfig = { ...DEFAULT_EXPRESSION_CONFIG };
 
   private lastKey = '';
+  private lastChordFreqs: number[] = [];
+  private lastRightY: number | null = null;
+  private lastRightX: number | null = null;
+  private lastFrameMs = 0;
   private pinkyMemory = 0;
   private pendingDeg = 0;
   private pendingSince = 0;
@@ -228,18 +226,28 @@ export class GestureSynthEngine {
     this.notation = notation;
   }
 
+  setExpressionConfig(patch: Partial<GestureExpressionConfig>): void {
+    this.expression = { ...this.expression, ...patch };
+    this.lastKey = '';
+  }
+
+  getExpressionConfig(): GestureExpressionConfig {
+    return this.expression;
+  }
+
   getChordParts(
     degreeIndex: number,
     quality: ScaleQuality,
     style: ChordStyle,
   ): ChordDisplayParts {
     const safeDeg = Math.min(6, Math.max(0, degreeIndex));
-    const scale = quality === 'minor' ? MINOR_SCALE_INTERVALS : MAJOR_SCALE_INTERVALS;
+    const scale = SCALE_INTERVAL_MAP[quality] ?? SCALE_INTERVAL_MAP.major;
     const keyOffset = KEY_SEMITONES[this.keyIndex];
     const rootMidiClass = (keyOffset + scale[safeDeg]) % 12;
     const rootName = KEY_NOTE_NAMES[rootMidiClass];
-    const isMajor = quality === 'minor' ? [2, 5, 6].includes(safeDeg) : NATURAL_MAJOR_QUALITIES[safeDeg];
-    const roman = quality === 'minor' ? ROMAN_MINOR_DEGREES[safeDeg] : ROMAN_DEGREES[safeDeg];
+    const baseMajor = (SCALE_MAJOR_DEGREES[quality] ?? SCALE_MAJOR_DEGREES.major)[safeDeg];
+    const isMajor = this.expression.modalBorrowing ? true : baseMajor;
+    const roman = quality === 'minor' || quality === 'harmonicMinor' ? ROMAN_MINOR_DEGREES[safeDeg] : ROMAN_DEGREES[safeDeg];
 
     let base: string;
     if (this.notation === 'case') {
@@ -290,9 +298,10 @@ export class GestureSynthEngine {
     const quality = opts?.quality ?? this.quality;
     const style = opts?.chordStyle ?? this.chordStyle;
     const octaveDown = opts?.octaveDown ?? false;
-    const scale = quality === 'minor' ? MINOR_SCALE_INTERVALS : MAJOR_SCALE_INTERVALS;
+    const scale = SCALE_INTERVAL_MAP[quality] ?? SCALE_INTERVAL_MAP.major;
     const safeDeg = Math.min(6, Math.max(0, degreeIndex));
-    const isMajor = quality === 'minor' ? [2, 5, 6].includes(safeDeg) : NATURAL_MAJOR_QUALITIES[safeDeg];
+    const baseMajor = (SCALE_MAJOR_DEGREES[quality] ?? SCALE_MAJOR_DEGREES.major)[safeDeg];
+    const isMajor = this.expression.modalBorrowing ? true : baseMajor;
 
     const rootHz = key.hz * Math.pow(2, (scale[safeDeg] + (octaveDown ? -12 : 0)) / 12);
     let intervals: number[];
@@ -367,6 +376,10 @@ export class GestureSynthEngine {
       autoBass: this.autoBass,
       rightTilt: 0,
       noteCount: chordNoteCount(this.chordStyle),
+      vibratoDepth: 0,
+      attackVelocity: 0.78,
+      attackSec: 0.095,
+      strumDirection: 'up',
     };
 
     const { left, right } = frame;
@@ -462,7 +475,7 @@ export class GestureSynthEngine {
           if (occ >= 3) stableCount = cnt;
         });
       }
-      volume = Math.max(0.02, Math.min(1.0, 1.1 - right.positionY));
+      volume = Math.max(0.48, Math.min(1.0, 1.15 - right.positionY * 0.65));
       rightTilt = right.tiltAngle;
       if (this.mode === 'gesture' && frame.source === 'camera') {
         if (stableCount === 1) style = 'triad';
@@ -473,8 +486,38 @@ export class GestureSynthEngine {
     }
 
     const filterCutoff = Math.round(
-      Math.min(18000, Math.max(300, 4200 + rightTilt * 3600)),
+      Math.min(18000, Math.max(300, 4200 + rightTilt * 3600 + (this.expression.yDynamicsBrightness ? volume * 7800 : 0))),
     );
+
+    // Compute micro-expression metrics (velocity deltaY, vibrato, strum direction)
+    let vibratoDepth = 0;
+    let attackVelocity = 0.76;
+    let attackSec = 0.095;
+    let strumDirection: 'up' | 'down' = 'up';
+    if (right) {
+      const dtSec = Math.max(0.016, Math.min(0.25, (nowMs - this.lastFrameMs) / 1000));
+      if (this.lastRightY !== null && this.expression.velocityTracking) {
+        const dy = right.positionY - this.lastRightY;
+        const speedY = Math.abs(dy) / dtSec;
+        attackVelocity = Math.min(1, Math.max(0.32, 0.45 + speedY * 0.45));
+        attackSec = Math.max(0.025, Math.min(0.22, 0.19 - speedY * 0.14));
+        strumDirection = dy >= 0 ? 'down' : 'up';
+      }
+      if (this.expression.pinchVibrato && this.lastRightX !== null) {
+        const speedX = Math.abs(right.positionX - this.lastRightX) / dtSec;
+        vibratoDepth = Math.min(1, Math.max(0, (speedX - 0.18) * 1.1));
+      }
+      this.lastRightY = right.positionY;
+      this.lastRightX = right.positionX;
+      this.lastFrameMs = nowMs;
+    }
+
+    // Optional left-hand X axis automatic chord inversions
+    if (left && this.expression.xInversions && style === 'triad') {
+      if (left.positionX > 0.65) style = 'major1stInv';
+      else if (left.positionX < 0.32) style = '7th';
+    }
+
     const built = this.buildChordForDegree(this.committedDeg, {
       quality: activeQuality,
       chordStyle: style,
@@ -510,11 +553,19 @@ export class GestureSynthEngine {
       };
     }
 
-    const triggerKey = `${this.mode}-${this.committedDeg}-${activeQuality}-${style}-${octaveDown}`;
+    const triggerKey = `${this.mode}-${this.committedDeg}-${activeQuality}-${style}-${octaveDown}-${this.expression.modalBorrowing}`;
     const changed = triggerKey !== this.lastKey;
     this.lastKey = triggerKey;
 
-    const finalFreqs = this.mode === 'monopiano' ? [built.rootHz] : built.frequencies;
+    const rawFreqs = this.mode === 'monopiano' ? [built.rootHz] : built.frequencies;
+    const finalFreqs =
+      this.mode !== 'monopiano' && this.expression.voiceLeading && this.lastChordFreqs.length > 0
+        ? applyVoiceLeading(this.lastChordFreqs, rawFreqs)
+        : rawFreqs;
+    if (changed && this.mode !== 'monopiano') {
+      this.lastChordFreqs = finalFreqs;
+    }
+
     return {
       changed,
       active: true,
@@ -531,6 +582,10 @@ export class GestureSynthEngine {
         filterCutoff,
         rightTilt,
         noteCount: this.mode === 'monopiano' ? 1 : chordNoteCount(style),
+        vibratoDepth,
+        attackVelocity,
+        attackSec,
+        strumDirection,
       },
       frequencies: finalFreqs,
       bassFrequency: this.mode === 'monopiano' ? null : built.bassFrequency,

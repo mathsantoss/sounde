@@ -6,13 +6,16 @@ import { requestId } from 'hono/request-id';
 import { secureHeaders } from 'hono/secure-headers';
 import { errorHandler } from './middleware/errorHandler.js';
 import { JsonFileSceneRepository, type SceneRepository } from './repositories/sceneRepository.js';
+import { JsonFileSongRepository, type SongRepository } from './repositories/songRepository.js';
 import { createArPresetsRouter } from './routes/arPresets.js';
 import { createChordsRouter } from './routes/chords.js';
 import { createInstrumentsRouter } from './routes/instruments.js';
 import { createScenesRouter } from './routes/scenes.js';
+import { createSongsRouter } from './routes/songs.js';
 import { createSpectrumRouter } from './routes/spectrum.js';
 import { createTracksRouter } from './routes/tracks.js';
 import { SceneService } from './services/sceneService.js';
+import { SongService } from './services/songService.js';
 
 function resolveCorsOrigins(): string | string[] {
   const raw = process.env.CORS_ORIGIN?.trim();
@@ -23,8 +26,12 @@ function resolveCorsOrigins(): string | string[] {
     .filter(Boolean);
 }
 
-export function createApp(repository: SceneRepository = new JsonFileSceneRepository()) {
+export function createApp(
+  repository: SceneRepository = new JsonFileSceneRepository(),
+  songRepository: SongRepository = new JsonFileSongRepository(),
+) {
   const sceneService = new SceneService(repository);
+  const songService = new SongService(songRepository);
 
   const app = new Hono();
 
@@ -61,6 +68,7 @@ export function createApp(repository: SceneRepository = new JsonFileSceneReposit
       });
     })
     .route('/api/scenes', createScenesRouter(sceneService))
+    .route('/api/songs', createSongsRouter(songService))
     .route('/api/spectrum', createSpectrumRouter())
     .route('/api/instruments', createInstrumentsRouter())
     .route('/api/chords', createChordsRouter())

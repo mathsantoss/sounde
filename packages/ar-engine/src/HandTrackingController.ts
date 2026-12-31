@@ -7,11 +7,19 @@ const WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/was
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
+const MIN_HANDEDNESS_SCORE = 0.65;
+const MIN_PALM_SCALE = 0.045;
+const MAX_PALM_SCALE = 0.55;
+const MIN_PERSISTENCE_FRAMES = 3;
+const DETECT_INTERVAL_MS = 20; // ~50 fps for snappy pinch & fast musical gestures
+
 export type FingerName = 'thumb' | 'index' | 'middle' | 'ring' | 'pinky';
 
 export interface TrackingHandSnapshot {
   landmarks: Array<{ x: number; y: number; z: number }>;
   handedness: 'Left' | 'Right';
+  score: number;
+  palmScale: number;
   extendedFingers: FingerName[];
   fingerCount: number;
   tiltAngle: number;
@@ -109,10 +117,13 @@ export class HandTrackingController {
     Left: new HandLandmarkSmoother(1.6, 0.055),
     Right: new HandLandmarkSmoother(1.6, 0.055),
   };
+  // Scale-normalized pinch thresholds (distance / palmScale) work at any camera distance
   private pinches: Record<'Left' | 'Right', PinchStateMachine> = {
-    Left: new PinchStateMachine(),
-    Right: new PinchStateMachine(),
+    Left: new PinchStateMachine({ closeThreshold: 0.34, releaseThreshold: 0.5, cooldownMs: 220 }),
+    Right: new PinchStateMachine({ closeThreshold: 0.34, releaseThreshold: 0.5, cooldownMs: 220 }),
   };
+  // Require consecutive valid frames before emitting a hand to kill face/shadow ghosts
+  private persistence: Record<'Left' | 'Right', number> = { Left: 0, Right: 0 };
 
   constructor(callbacks: TrackingCallbacks = {}) {
     this.callbacks = callbacks;
@@ -182,9 +193,9 @@ export class HandTrackingController {
           baseOptions: { modelAssetPath: MODEL_URL, delegate: 'GPU' },
           runningMode: 'VIDEO',
           numHands: 2,
-          minHandDetectionConfidence: 0.6,
-          minHandPresenceConfidence: 0.6,
-          minTrackingConfidence: 0.55,
+          minHandDetectionConfidence: 0.72,
+          minHandPresenceConfidence: 0.7,
+          minTrackingConfidence: 0.7,
         });
         this.activeDelegate = 'GPU';
       } catch {
@@ -193,9 +204,9 @@ export class HandTrackingController {
           baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
           runningMode: 'VIDEO',
           numHands: 2,
-          minHandDetectionConfidence: 0.6,
-          minHandPresenceConfidence: 0.6,
-          minTrackingConfidence: 0.55,
+          minHandDetectionConfidence: 0.72,
+          minHandPresenceConfidence: 0.7,
+          minTrackingConfidence: 0.7,
         });
         this.activeDelegate = 'CPU';
       }
@@ -230,27 +241,68 @@ export class HandTrackingController {
     const loop = (now: number) => {
       if (!this.running || !this.video || !this.landmarker) return;
 
-      // Throttle detection to ~30 fps (33 ms) so neon canvas stays smooth at 60 fps
-      if (this.video.readyState >= 2 && now - this.lastDetectMs >= 33) {
+      // Throttle detection to ~50 fps (20 ms) for crisp pinch & fast musical gestures
+      if (this.video.readyState >= 2 && now - this.lastDetectMs >= DETECT_INTERVAL_MS) {
         this.lastDetectMs = now;
         try {
           const result = this.landmarker.detectForVideo(this.video, now);
           const rawHands = result.landmarks ?? [];
           const handednessList = result.handedness ?? [];
-          const snapshots: TrackingHandSnapshot[] = rawHands.slice(0, 2).map((raw, i) => {
-            const rawLabel = handednessList[i]?.[0]?.categoryName;
-            const handedness: 'Left' | 'Right' =
-              rawLabel === 'Left' || rawLabel === 'Right' ? rawLabel : i === 0 ? 'Left' : 'Right';
+          const seenSides = new Set<'Left' | 'Right'>();
+          const snapshots: TrackingHandSnapshot[] = [];
+
+          for (let i = 0; i < Math.min(2, rawHands.length); i++) {
+            const raw = rawHands[i];
+            if (!raw || raw.length < 21) continue;
+
+            // Validate geometric sanity using wrist (0) -> middle MCP (9) palm scale
+            const palmScale = landmarkDistance(raw[0], raw[9]);
+            if (
+              !Number.isFinite(palmScale) ||
+              palmScale < MIN_PALM_SCALE ||
+              palmScale > MAX_PALM_SCALE
+            ) {
+              continue;
+            }
+
+            // Validate MediaPipe handedness confidence score; avoid blind i===0 fallback
+            const cat = handednessList[i]?.[0];
+            const score = typeof cat?.score === 'number' ? cat.score : 0;
+            if (cat && score < MIN_HANDEDNESS_SCORE) continue;
+
+            let handedness: 'Left' | 'Right';
+            if (cat?.categoryName === 'Left' || cat?.categoryName === 'Right') {
+              handedness = cat.categoryName;
+            } else {
+              // Safe fallback using mirrored wrist horizontal position
+              handedness = raw[0].x >= 0.5 ? 'Left' : 'Right';
+            }
+
+            if (seenSides.has(handedness)) {
+              handedness = handedness === 'Left' ? 'Right' : 'Left';
+            }
+            seenSides.add(handedness);
+
+            // Temporal persistence filter to eliminate brief face/hair/shadow false positives
+            this.persistence[handedness] = Math.min(
+              MIN_PERSISTENCE_FRAMES + 2,
+              this.persistence[handedness] + 1,
+            );
             const smoothed = this.smoothers[handedness].smooth(raw, now);
+            if (this.persistence[handedness] < MIN_PERSISTENCE_FRAMES) continue;
+
             const extendedFingers = detectExtendedFingers(smoothed, handedness);
             const tiltAngle = computeWristTilt(smoothed, handedness);
             const thumbTip = smoothed[4];
             const indexTip = smoothed[8];
-            const dist = landmarkDistance(thumbTip, indexTip);
-            const p = this.pinches[handedness].update(dist, now);
-            return {
+            const normalizedPinchDist = landmarkDistance(thumbTip, indexTip) / palmScale;
+            const p = this.pinches[handedness].update(normalizedPinchDist, now);
+
+            snapshots.push({
               landmarks: smoothed,
               handedness,
+              score,
+              palmScale,
               extendedFingers,
               fingerCount: extendedFingers.length,
               tiltAngle,
@@ -260,8 +312,18 @@ export class HandTrackingController {
               openPalm: isOpenPalm(smoothed),
               indexTip: { x: indexTip.x, y: indexTip.y },
               wristY: smoothed[0]?.y ?? 0.5,
-            };
-          });
+            });
+          }
+
+          // Reset persistence and filter state for any hand not seen in this frame
+          for (const side of ['Left', 'Right'] as const) {
+            if (!seenSides.has(side)) {
+              this.persistence[side] = 0;
+              this.smoothers[side].reset();
+              this.pinches[side].reset();
+            }
+          }
+
           this.callbacks.onHands?.(snapshots, now);
         } catch {
           // ignore transient frame errors
@@ -296,6 +358,8 @@ export class HandTrackingController {
     }
     this.video = null;
     this.activeDelegate = null;
+    this.persistence.Left = 0;
+    this.persistence.Right = 0;
     this.smoothers.Left.reset();
     this.smoothers.Right.reset();
     this.pinches.Left.reset();

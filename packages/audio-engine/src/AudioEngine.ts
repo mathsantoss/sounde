@@ -3,6 +3,7 @@ import { AmbienceEngine, type AmbienceType } from './ambienceEngine.js';
 import { DroneManager } from './droneManager.js';
 import { DrumEngine } from './drumEngine.js';
 import { KarplusFallbackCache } from './karplusFallback.js';
+import { MasterBus } from './masterBus.js';
 import { SustainedChordSynth, type SustainedChordOptions } from './sustainedChordSynth.js';
 
 export type { AmbienceType };
@@ -36,6 +37,9 @@ function makeDriveCurve(amount: number): Float32Array<ArrayBuffer> {
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private outputBoostGain: GainNode | null = null;
+  private outputBoost = 2.15; // Loud, clean default feeding into Brickwall Limiter (+6.6 dB)
+  private masterBus: MasterBus | null = null;
   private masterFilter: BiquadFilterNode | null = null;
   private driveShaper: WaveShaperNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
@@ -59,6 +63,8 @@ export class AudioEngine {
   private workletNode: AudioWorkletNode | null = null;
   private workletLoading = false;
   private workletReady = false;
+  private imagerNode: AudioWorkletNode | null = null;
+  private stereoWidth = 1.0;
   private initialized = false;
   private masterSettings: MasterSettings | null = null;
   private lastDrive = -1;
@@ -136,14 +142,18 @@ export class AudioEngine {
     this.masterFilter.Q.value = 0.7;
 
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = 0.72;
+    this.masterGain.gain.value = 0.85;
+
+    // Post-master makeup boost so mobile/laptop speakers sound loud and clear
+    this.outputBoostGain = ctx.createGain();
+    this.outputBoostGain.gain.value = this.outputBoost;
 
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -10;
-    this.compressor.knee.value = 18;
-    this.compressor.ratio.value = 6;
+    this.compressor.threshold.value = -6;
+    this.compressor.knee.value = 14;
+    this.compressor.ratio.value = 4;
     this.compressor.attack.value = 0.004;
-    this.compressor.release.value = 0.16;
+    this.compressor.release.value = 0.14;
 
     this.analyser = ctx.createAnalyser();
     this.analyser.fftSize = 1024;
@@ -176,11 +186,35 @@ export class AudioEngine {
     this.delayNode.connect(this.delayWet);
     this.delayWet.connect(this.masterGain);
 
-    this.masterGain.connect(this.compressor);
-    this.compressor.connect(this.analyser);
+    this.masterGain.connect(this.outputBoostGain);
+    this.outputBoostGain.connect(this.compressor);
+    this.masterBus = new MasterBus(ctx);
+    this.compressor.connect(this.masterBus.input);
+    this.masterBus.output.connect(this.analyser);
     this.analyser.connect(ctx.destination);
 
     void this.initKarplusWorklet(ctx);
+    void this.initStereoImagerWorklet(ctx);
+  }
+
+  private async initStereoImagerWorklet(ctx: AudioContext): Promise<void> {
+    if (!ctx.audioWorklet || !this.masterBus || !this.analyser || this.imagerNode) return;
+    try {
+      await ctx.audioWorklet.addModule('/worklets/stereo-imager-processor.js');
+      const imager = new AudioWorkletNode(ctx, 'stereo-imager-processor', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        parameterData: { width: this.stereoWidth },
+      });
+      // Splice Mid/Side Stereo Imager cleanly between MasterBus limiter and Analyser
+      this.masterBus.output.disconnect(this.analyser);
+      this.masterBus.output.connect(imager);
+      imager.connect(this.analyser);
+      this.imagerNode = imager;
+    } catch {
+      // Fallback transparently to direct MasterBus -> Analyser when AudioWorklet isn't available
+    }
   }
 
   private async initKarplusWorklet(ctx: AudioContext): Promise<void> {
@@ -259,6 +293,12 @@ export class AudioEngine {
     this.delayWet.gain.setTargetAtTime(settings.delayMix * 0.65, now, 0.03);
     this.delayNode.delayTime.setTargetAtTime(settings.delayTime, now, 0.04);
     this.delayFeedback.gain.setTargetAtTime(Math.min(0.85, settings.delayFeedback ?? 0.38), now, 0.03);
+
+    if (typeof settings.outputBoost === 'number') {
+      this.setOutputBoost(settings.outputBoost);
+    }
+    this.setMasterEq(settings.eqLowDb ?? 0, settings.eqMidDb ?? 0, settings.eqHighDb ?? 0);
+    this.setStereoWidth(settings.stereoWidth ?? 1.0);
 
     const drive = settings.drive ?? 0.08;
     if (Math.abs(drive - this.lastDrive) > 0.01) {
@@ -869,13 +909,43 @@ export class AudioEngine {
     });
   }
 
-  modulateSustainedChord(volume: number, filterCutoff: number): void {
+  modulateSustainedChord(volume: number, filterCutoff: number, vibratoDepth?: number): void {
     if (!this.ctx) return;
-    this.sustainedSynth.modulate(this.ctx, volume, filterCutoff);
+    this.sustainedSynth.modulate(this.ctx, volume, filterCutoff, vibratoDepth);
   }
 
   releaseSustainedChord(releaseSec = 0.42): void {
     this.sustainedSynth.releaseAll(this.ctx, releaseSec);
+  }
+
+  /**
+   * Post-master makeup gain boost (0.5x .. 3.0x) to compensate for quiet
+   * mobile speakers even when device media volume is at maximum.
+   */
+  setOutputBoost(boost: number): void {
+    const clamped = Math.max(0.5, Math.min(3.0, boost));
+    this.outputBoost = clamped;
+    if (this.ctx && this.outputBoostGain) {
+      this.outputBoostGain.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  getOutputBoost(): number {
+    return this.outputBoost;
+  }
+
+  setMasterEq(lowDb: number, midDb: number, highDb: number): void {
+    if (!this.ctx || !this.masterBus) return;
+    this.masterBus.setEq(this.ctx, lowDb, midDb, highDb);
+  }
+
+  setStereoWidth(width: number): void {
+    const clamped = Math.max(0, Math.min(2, width));
+    this.stereoWidth = clamped;
+    if (this.ctx && this.imagerNode) {
+      const param = this.imagerNode.parameters.get('width');
+      if (param) param.setTargetAtTime(clamped, this.ctx.currentTime, 0.03);
+    }
   }
 
   getRecordTapNode(): AudioNode | null {

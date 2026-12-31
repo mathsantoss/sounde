@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { Eye, EyeOff, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ArDrumsEngine, computeObjectCoverTransform } from '@sounde/ar-engine';
 import { sharedAudioEngine } from '@sounde/audio-engine';
 import { Button } from '@/components/ui/button';
 import { ArPageShell } from '@/features/ar/components/ArPageShell';
+import { AudioBoostControl } from '@/features/ar/components/AudioBoostControl';
 import { DraggablePanel } from '@/features/ar/components/DraggablePanel';
 import { DualHandVirtualMenu } from '@/features/ar/components/DualHandVirtualMenu';
+import { GestureGuidePanel } from '@/features/ar/components/GestureGuidePanel';
 import { useHandTracking } from '@/features/ar/hooks/useHandTracking';
 import {
   drawArOscilloscope,
   drawDrumPadsAndSticks,
   drawHandSkeletonAndCursor,
   drawHorizontalVuMeter,
+  drawMinimalHandDots,
   drawNoteFlash,
 } from '@/features/ar/renderers/arCanvasHelpers';
 import { cn } from '@/lib/utils';
@@ -31,6 +34,7 @@ export function ArDrumsPage() {
   const [crashMuted, setCrashMuted] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showGuides, setShowGuides] = useState(true);
 
   const stickLengthRef = useRef(stickLength);
   const showSkeletonRef = useRef(showSkeleton);
@@ -92,7 +96,11 @@ export function ArDrumsPage() {
             h,
           );
           drawDrumPadsAndSticks(ctx, engineRef.current, handsRef.current, tf, stickLengthRef.current);
-          drawHandSkeletonAndCursor(ctx, handsRef.current, tf, showSkeletonRef.current);
+          if (showSkeletonRef.current) {
+            drawHandSkeletonAndCursor(ctx, handsRef.current, tf, true);
+          } else {
+            drawMinimalHandDots(ctx, handsRef.current, tf);
+          }
           drawHorizontalVuMeter(ctx, w, sharedAudioEngine.getFrequencyData());
           drawArOscilloscope(ctx, w, h, sharedAudioEngine.getTimeDomainData());
           if (flashRef.current) {
@@ -120,6 +128,15 @@ export function ArDrumsPage() {
           <Button
             variant="outline"
             size="icon-sm"
+            onClick={() => setShowGuides((v) => !v)}
+            aria-label={showGuides ? 'Ocultar guia de gestos' : 'Mostrar guia de gestos'}
+            title="Mostrar/ocultar guia de gestos"
+          >
+            {showGuides ? <Eye /> : <EyeOff />}
+          </Button>
+          <Button
+            variant="outline"
+            size="icon-sm"
             onClick={() => engineRef.current.resetEnergy()}
             aria-label="Resetar pads"
             title="Resetar animação dos pads"
@@ -140,6 +157,27 @@ export function ArDrumsPage() {
     >
       <video ref={videoRef} playsInline muted className="h-full w-full -scale-x-100 object-cover" />
       <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+
+      <GestureGuidePanel
+        title="Como tocar bateria"
+        visible={showGuides}
+        onClose={() => setShowGuides(false)}
+        defaultClassName="left-3 top-3"
+        steps={[
+          {
+            id: 'hit',
+            label: '1. Baqueta Virtual',
+            description: 'Aponte o indicador para os pads coloridos e bata no ar com velocidade.',
+            accent: '#00f59b',
+          },
+          {
+            id: 'dyn',
+            label: '2. Dinâmica',
+            description: 'Quanto mais rápido o movimento, mais forte a batida.',
+            accent: '#00e5ff',
+          },
+        ]}
+      />
 
       {/* Draggable Standardized Settings Popover */}
       {showSettings ? (
@@ -214,22 +252,11 @@ export function ArDrumsPage() {
             </div>
           </div>
 
-          <div className="flex flex-col gap-1">
-            <div className="flex justify-between text-[10px] text-slate-300">
-              <span>Volume</span>
-              <span className="font-mono-tech text-amber-300">{Math.round(master.volume * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={master.volume}
-              style={{ '--slider-accent': '#00f59b' } as React.CSSProperties}
-              onChange={(e) => updateMaster({ volume: Number(e.target.value) })}
-              className="studio-slider"
-            />
-          </div>
+          <AudioBoostControl
+            volume={master.volume}
+            onChangeVolume={(v) => updateMaster({ volume: v })}
+            accent="#00f59b"
+          />
         </DraggablePanel>
       ) : null}
 

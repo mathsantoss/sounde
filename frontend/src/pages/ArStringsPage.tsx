@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Hand, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { INSTRUMENT_OPTIONS, type InstrumentMode } from '@sounde/shared';
 import { ArStringsEngine, computeObjectCoverTransform } from '@sounde/ar-engine';
 import { sharedAudioEngine, type AmbienceType } from '@sounde/audio-engine';
 import { Button } from '@/components/ui/button';
 import { ArPageShell } from '@/features/ar/components/ArPageShell';
+import { AudioBoostControl } from '@/features/ar/components/AudioBoostControl';
 import { DraggablePanel } from '@/features/ar/components/DraggablePanel';
 import { DualHandVirtualMenu } from '@/features/ar/components/DualHandVirtualMenu';
+import { GestureGuidePanel } from '@/features/ar/components/GestureGuidePanel';
 import { useHandTracking } from '@/features/ar/hooks/useHandTracking';
 import {
   drawArString,
   drawHandSkeletonAndCursor,
   drawHorizontalVuMeter,
+  drawMinimalHandDots,
   drawNoteFlash,
 } from '@/features/ar/renderers/arCanvasHelpers';
 import { drawDepthWaveform } from '@/features/ar/renderers/depthWaveform';
@@ -45,7 +48,7 @@ export function ArStringsPage() {
 
   const [sustain, setSustain] = useState(false);
   const [thickness, setThickness] = useState(4);
-  const [showSkeleton, setShowSkeleton] = useState(true);
+  const [showSkeleton, setShowSkeleton] = useState(false);
   const [stringCount, setStringCount] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
   const [showGuides, setShowGuides] = useState(true);
@@ -162,7 +165,11 @@ export function ArStringsPage() {
           }
 
           wavePhaseRef.current += 0.032;
-          drawHandSkeletonAndCursor(ctx, handsRef.current, tf, showSkeletonRef.current);
+          if (showSkeletonRef.current) {
+            drawHandSkeletonAndCursor(ctx, handsRef.current, tf, true);
+          } else {
+            drawMinimalHandDots(ctx, handsRef.current, tf);
+          }
           drawHorizontalVuMeter(ctx, w, sharedAudioEngine.getFrequencyData());
           drawDepthWaveform({
             ctx,
@@ -264,31 +271,34 @@ export function ArStringsPage() {
       <video ref={videoRef} playsInline muted className="h-full w-full -scale-x-100 object-cover" />
       <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
 
-      {/* Visual Gesture Guide for creating, plucking, and muting AR strings */}
-      {showGuides ? (
-        <aside className="pointer-events-none absolute left-3 top-3 z-20 flex max-w-[230px] flex-col gap-1.5 rounded-2xl border border-white/12 bg-black/72 p-2.5 backdrop-blur-md">
-          <div className="flex items-center gap-1.5 border-b border-white/10 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-200">
-            <Hand className="size-3.5" />
-            <span>Como gerar cordas</span>
-          </div>
-          <div
-            className={cn(
-              'rounded-lg border px-2 py-1.5 text-[10.5px] leading-snug transition-colors',
-              isStretching
-                ? 'border-cyan-400/70 bg-cyan-500/20 text-white'
-                : 'border-white/8 bg-white/[0.03] text-slate-300',
-            )}
-          >
-            <span className="font-semibold text-cyan-300">1. Pinça (2 mãos):</span> junte polegar e indicador nas duas mãos, afaste para esticar e solte para criar.
-          </div>
-          <div className="rounded-lg border border-white/8 bg-white/[0.03] px-2 py-1.5 text-[10.5px] leading-snug text-slate-300">
-            <span className="font-semibold text-emerald-300">2. Tocar:</span> passe o dedo indicador cruzando a corda neon.
-          </div>
-          <div className="rounded-lg border border-white/8 bg-white/[0.03] px-2 py-1.5 text-[10.5px] leading-snug text-slate-300">
-            <span className="font-semibold text-amber-300">3. Abafar:</span> abra a palma da mão sobre a corda.
-          </div>
-        </aside>
-      ) : null}
+      {/* Reusable, draggable Gesture Guide (desktop & mobile) */}
+      <GestureGuidePanel
+        title="Como gerar cordas"
+        visible={showGuides}
+        onClose={() => setShowGuides(false)}
+        defaultClassName="left-3 top-3"
+        steps={[
+          {
+            id: 'pinch',
+            label: '1. Pinça (2 mãos)',
+            description: 'Junte polegar e indicador nas duas mãos, afaste para esticar e solte para criar.',
+            accent: '#00e5ff',
+            active: isStretching,
+          },
+          {
+            id: 'pluck',
+            label: '2. Tocar',
+            description: 'Passe o dedo indicador cruzando a corda neon.',
+            accent: '#00f59b',
+          },
+          {
+            id: 'mute',
+            label: '3. Abafar',
+            description: 'Abra a palma da mão sobre a corda.',
+            accent: '#ffbe0b',
+          },
+        ]}
+      />
 
       {/* Draggable Standardized Settings Popover */}
       {showSettings ? (
@@ -394,22 +404,11 @@ export function ArStringsPage() {
             </button>
           </div>
 
-          <div className="flex flex-col gap-1">
-            <div className="flex justify-between text-[10px] text-slate-300">
-              <span>Volume</span>
-              <span className="font-mono-tech text-amber-300">{Math.round(master.volume * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={master.volume}
-              style={{ '--slider-accent': '#ffbe0b' } as React.CSSProperties}
-              onChange={(e) => updateMaster({ volume: Number(e.target.value) })}
-              className="studio-slider"
-            />
-          </div>
+          <AudioBoostControl
+            volume={master.volume}
+            onChangeVolume={(v) => updateMaster({ volume: v })}
+            accent="#ffbe0b"
+          />
         </DraggablePanel>
       ) : null}
 

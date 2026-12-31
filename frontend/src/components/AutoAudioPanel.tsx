@@ -1,18 +1,26 @@
-import { AUTO_AUDIO_TRACKS, REAL_SONGS } from '@sounde/shared';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { AUTO_AUDIO_TRACKS, REAL_SONGS, type RealSongPreset } from '@sounde/shared';
 import {
   CloudRain,
   Disc3,
   Music2,
   Orbit,
   Pause,
+  Pencil,
   Play,
   Repeat,
   Sparkles,
+  Upload,
   VolumeX,
   Waves,
   Wind,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import type { AmbienceType } from '@sounde/audio-engine';
+import { parseMidiToRealSong } from '@/features/audio/midiImporter';
+import { loadCustomSongs } from '@/features/audio/customSongsStorage';
+import { createSong, fetchSongs } from '@/lib/api';
 import { useStudioStore } from '../store/useStudioStore';
 
 const AMBIENCE_OPTIONS: Array<{
@@ -30,6 +38,20 @@ const AMBIENCE_OPTIONS: Array<{
 ];
 
 export function AutoAudioPanel() {
+  const [customSongs, setCustomSongs] = useState<RealSongPreset[]>(() => loadCustomSongs());
+  const midiInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchSongs().then((res) => {
+      if (!active || res.source !== 'api') return;
+      const builtInIds = new Set(REAL_SONGS.map((s) => s.id));
+      setCustomSongs(res.data.filter((s) => !builtInIds.has(s.id)));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const activeTrackId = useStudioStore((s) => s.activeTrackId);
   const autoPlaying = useStudioStore((s) => s.autoPlaying);
   const autoVolume = useStudioStore((s) => s.autoVolume);
@@ -50,10 +72,28 @@ export function AutoAudioPanel() {
   const setAmbienceVolume = useStudioStore((s) => s.setAmbienceVolume);
   const setAmbienceFollowPreset = useStudioStore((s) => s.setAmbienceFollowPreset);
 
+  const allSongs = [...customSongs, ...REAL_SONGS];
   const activeTrack =
     AUTO_AUDIO_TRACKS.find((t) => t.id === activeTrackId) ??
-    REAL_SONGS.find((t) => t.id === activeTrackId) ??
+    allSongs.find((t) => t.id === activeTrackId) ??
     AUTO_AUDIO_TRACKS[0];
+
+  const handleImportMidi = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const parsed = parseMidiToRealSong(buf, file.name);
+      await createSong(parsed);
+      setCustomSongs((prev) => [parsed, ...prev.filter((s) => s.id !== parsed.id)]);
+      await loadRealSong(parsed, true);
+      toast.success(`MIDI "${parsed.name}" importado e tocando!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? `Erro MIDI: ${err.message}` : 'Arquivo MIDI inválido.');
+    } finally {
+      e.target.value = '';
+    }
+  };
 
   const totalDurationSec =
     (activeTrack.loopBeats * 60) / Math.max(1, activeTrack.bpm * Math.max(0.25, autoPlaySpeed));
@@ -273,25 +313,46 @@ export function AutoAudioPanel() {
         </div>
       </div>
 
-      {/* Unified list: Ambient tracks & Real songs (auto-loads strings on click) */}
-      <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2">
+      {/* Unified list: Ambient tracks, Real songs & imported MIDI (auto-loads strings on click) */}
+      <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3.5 py-2">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
-          Catálogo ({AUTO_AUDIO_TRACKS.length + REAL_SONGS.length})
+          Catálogo ({AUTO_AUDIO_TRACKS.length + allSongs.length})
         </span>
-        <span className="font-mono-tech text-[9.5px] text-slate-500">
-          Clique para carregar e tocar
-        </span>
+        <div className="flex items-center gap-1">
+          <input
+            ref={midiInputRef}
+            type="file"
+            accept=".mid,.midi"
+            className="hidden"
+            onChange={(e) => void handleImportMidi(e)}
+          />
+          <button
+            type="button"
+            onClick={() => midiInputRef.current?.click()}
+            className="flex cursor-pointer items-center gap-1 rounded border border-cyan-400/40 bg-cyan-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+            title="Importar qualquer arquivo .mid (ex.: Maestro Dataset)"
+          >
+            <Upload className="h-2.5 w-2.5" />
+            .mid
+          </button>
+          <Link
+            to="/composer"
+            className="flex items-center gap-1 rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+            title="Abrir Compositor Piano Roll"
+          >
+            <Pencil className="h-2.5 w-2.5" />
+            Criar
+          </Link>
+        </div>
       </div>
 
       <div className="studio-scroll flex-1 space-y-2 overflow-y-auto p-3">
-        {REAL_SONGS.map((song) => {
+        {allSongs.map((song) => {
           const isCurrentPlaying = song.id === activeTrackId && autoPlaying;
           return (
-            <button
+            <div
               key={song.id}
-              type="button"
-              onClick={() => (isCurrentPlaying ? stopTrack() : void loadRealSong(song, true))}
-              className={`flex w-full cursor-pointer items-start gap-3 rounded-xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
+              className={`flex w-full items-start gap-2 rounded-xl border p-2.5 text-left transition ${
                 isCurrentPlaying
                   ? 'border-white/30 bg-white/10'
                   : 'border-white/[0.08] bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]'
@@ -302,38 +363,52 @@ export function AutoAudioPanel() {
                   : undefined
               }
             >
-              <div
-                className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
-                style={{
-                  borderColor: `${song.color}70`,
-                  backgroundColor: `${song.color}1c`,
-                  color: song.color,
-                }}
+              <button
+                type="button"
+                onClick={() => (isCurrentPlaying ? stopTrack() : void loadRealSong(song, true))}
+                className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left focus-visible:outline-none"
               >
-                {isCurrentPlaying ? (
-                  <Pause className="h-4 w-4 fill-current" />
-                ) : (
-                  <Play className="h-4 w-4 fill-current" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-display text-sm font-semibold text-white">
-                    {song.name}
-                  </span>
-                  <span
-                    className="shrink-0 rounded px-1.5 py-0.5 font-mono-tech text-[9px] font-semibold uppercase"
-                    style={{ backgroundColor: `${song.color}22`, color: song.color }}
-                  >
-                    Música
-                  </span>
+                <div
+                  className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
+                  style={{
+                    borderColor: `${song.color}70`,
+                    backgroundColor: `${song.color}1c`,
+                    color: song.color,
+                  }}
+                >
+                  {isCurrentPlaying ? (
+                    <Pause className="h-4 w-4 fill-current" />
+                  ) : (
+                    <Play className="h-4 w-4 fill-current" />
+                  )}
                 </div>
-                <div className="mt-0.5 text-[10px] text-slate-400">
-                  {song.composer} · {song.keySignature} · {song.bpm} BPM · {song.stringFrequencies.length} notas
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-display text-sm font-semibold text-white">
+                      {song.name}
+                    </span>
+                    <span
+                      className="shrink-0 rounded px-1.5 py-0.5 font-mono-tech text-[9px] font-semibold uppercase"
+                      style={{ backgroundColor: `${song.color}22`, color: song.color }}
+                    >
+                      {song.mood === 'MIDI' ? 'MIDI' : song.mood === 'Custom' ? 'Sua' : 'Música'}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-slate-400">
+                    {song.composer} · {song.keySignature} · {song.bpm} BPM · {song.steps.length} notas
+                  </div>
+                  <p className="mt-0.5 text-[10.5px] leading-snug text-slate-400">{song.description}</p>
                 </div>
-                <p className="mt-1 text-[11px] leading-snug text-slate-400">{song.description}</p>
-              </div>
-            </button>
+              </button>
+              <Link
+                to={`/composer?song=${encodeURIComponent(song.id)}`}
+                title="Editar esta música no Composer"
+                aria-label={`Editar ${song.name} no Composer`}
+                className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/5 text-slate-300 hover:border-emerald-400/45 hover:bg-emerald-500/15 hover:text-emerald-200"
+              >
+                <Pencil className="h-3 w-3" />
+              </Link>
+            </div>
           );
         })}
 

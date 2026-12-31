@@ -4,6 +4,7 @@ export { AmbienceEngine, type AmbienceType } from './ambienceEngine.js';
 export { DroneManager } from './droneManager.js';
 export { DrumEngine } from './drumEngine.js';
 export { KarplusFallbackCache } from './karplusFallback.js';
+export { MasterBus } from './masterBus.js';
 export {
   GESTURE_TIMBRE_OPTIONS,
   SustainedChordSynth,
