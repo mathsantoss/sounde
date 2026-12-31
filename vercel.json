@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "npm install",
-  "buildCommand": "npm run build --workspace=@sounde/shared && npm run build --workspace=@sounde/frontend",
+  "buildCommand": "npm run build --workspace=@sounde/shared && npm run build --workspace=@sounde/audio-engine && npm run build --workspace=@sounde/ar-engine && npm run build --workspace=@sounde/frontend",
   "outputDirectory": "frontend/dist",
   "framework": "vite",
   "rewrites": [
