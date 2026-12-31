@@ -1,0 +1,18 @@
+{
+  "name": "sounde-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "npm run dev --workspace=@sounde/web",
+    "dev:api": "npm run dev --workspace=@sounde/api",
+    "build": "npm run build --workspace=@sounde/shared && npm run build --workspace=@sounde/api && npm run build --workspace=@sounde/web",
+    "typecheck": "npm run typecheck --workspace=@sounde/shared && npm run typecheck --workspace=@sounde/api && npm run typecheck --workspace=@sounde/web",
+    "test": "npm run test --workspace=@sounde/shared && npm run test --workspace=@sounde/web && npm run test --workspace=@sounde/api"
+  }
+}
