@@ -3,17 +3,21 @@ import {
   AUTO_AUDIO_TRACKS,
   BUILT_IN_SCENES,
   DEFAULT_MASTER_SETTINGS,
+  REAL_SONGS,
   frequencyToNeonHex,
   frequencyToNoteInfo,
   snapFrequencyToScale,
   suggestedLengthForFrequency,
   suggestedThicknessForFrequency,
   type AutoAudioTrack,
+  type InstrumentMode,
   type MasterSettings,
+  type RealSongPreset,
   type StringConfig,
   type StudioScene,
+  type SynthStyle,
 } from '@sounde/shared';
-import { sharedAudioEngine } from '../modules/audio/AudioEngine';
+import { sharedAudioEngine, type AmbienceType } from '../modules/audio/AudioEngine';
 import { AutoPlayerEngine } from '../modules/audio/AutoPlayerEngine';
 import { checkApiHealth, createScene, deleteScene, fetchScenes } from '../modules/api/scenesApi';
 import { studioEvents } from '../modules/events/studioEvents';
@@ -64,6 +68,7 @@ interface StudioState {
   master: MasterSettings;
   audioReady: boolean;
   apiOnline: boolean;
+  apiLatencyMs: number | null;
   scenes: StudioScene[];
   activeSceneId: string;
   activeSceneName: string;
@@ -75,12 +80,17 @@ interface StudioState {
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
 
-  // Built-in auto-play audio tracks
+  // Built-in auto-play audio tracks & creative background ambience
   activeTrackId: string;
   autoPlaying: boolean;
   autoVolume: number;
   autoLoop: boolean;
   autoProgress: number;
+  ambienceType: AmbienceType;
+  ambienceVolume: number;
+  ambienceFollowPreset: boolean;
+  instrumentMode: InstrumentMode;
+  synthStyle: SynthStyle;
 
   initStudio: () => Promise<void>;
   startAudio: () => Promise<void>;
@@ -104,8 +114,16 @@ interface StudioState {
   setAutoVolume: (volume: number) => void;
   setAutoLoop: (loop: boolean) => void;
   setAutoSpeed: (speed: number) => void;
+  setAmbienceType: (type: AmbienceType) => void;
+  setAmbienceVolume: (volume: number) => void;
+  setAmbienceFollowPreset: (follow: boolean) => void;
+  setInstrumentMode: (mode: InstrumentMode) => void;
+  setSynthStyle: (style: SynthStyle) => void;
+  loadRealSong: (song: RealSongPreset, autoPlay?: boolean) => Promise<void>;
   setPresetsOpen: (open: boolean) => void;
   loadScene: (scene: StudioScene) => void;
+  resetStudio: () => void;
+  resetString: (id: string) => void;
   saveCurrentScene: (name: string, description: string) => Promise<'api' | 'local'>;
   removeSavedScene: (id: string) => Promise<void>;
   importScene: (scene: StudioScene) => void;
@@ -118,6 +136,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   master: { ...DEFAULT_MASTER_SETTINGS, ...INITIAL_SCENE.master },
   audioReady: false,
   apiOnline: false,
+  apiLatencyMs: null,
   scenes: BUILT_IN_SCENES,
   activeSceneId: INITIAL_SCENE.id,
   activeSceneName: INITIAL_SCENE.name,
@@ -133,10 +152,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   autoVolume: 0.62,
   autoLoop: true,
   autoProgress: 0,
+  ambienceType: 'none',
+  ambienceVolume: 0.22,
+  ambienceFollowPreset: true,
+  instrumentMode: 'strings',
+  synthStyle: 'bright',
 
   initStudio: async () => {
-    const [healthy, scenesResult] = await Promise.all([checkApiHealth(), fetchScenes()]);
-    set({ apiOnline: healthy, scenes: scenesResult.data });
+    const [health, scenesResult] = await Promise.all([checkApiHealth(), fetchScenes()]);
+    set({ apiOnline: health.online, apiLatencyMs: health.latencyMs, scenes: scenesResult.data });
   },
 
   startAudio: async () => {
@@ -196,6 +220,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const nextStrings = strings.map((s) => {
       if (s.id !== id) return s;
       const merged: StringConfig = { ...s, ...patch };
+
+      // Real physics coupling (Mersenne's Law): f ∝ 1 / (length * thickness)
+      if (
+        master.physicsCoupling &&
+        patch.frequency === undefined &&
+        (patch.lengthRatio !== undefined || patch.thickness !== undefined)
+      ) {
+        const lengthScale = s.lengthRatio / Math.max(0.25, merged.lengthRatio);
+        const thicknessScale = Math.sqrt(s.thickness / Math.max(1, merged.thickness));
+        const rawFreq = s.frequency * lengthScale * thicknessScale;
+        const clamped = Math.min(20000, Math.max(20, rawFreq));
+        merged.frequency = autoSnap
+          ? snapFrequencyToScale(clamped, master.snapScale)
+          : Number(clamped.toFixed(clamped < 100 ? 1 : 0));
+        if (merged.colorMode === 'spectrum') {
+          merged.customColor = frequencyToNeonHex(merged.frequency);
+        }
+      }
+
       if (patch.frequency !== undefined) {
         merged.frequency = autoSnap
           ? snapFrequencyToScale(patch.frequency, master.snapScale)
@@ -268,9 +311,24 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const anySolo = strings.some((s) => s.solo);
     if (target.muted || (anySolo && !target.solo)) return;
 
-    void get().startAudio().then(() => {
+    sharedAudioEngine.unlockSync(master);
+    const { instrumentMode, synthStyle } = get();
+    if (instrumentMode === 'strings') {
       sharedAudioEngine.pluck(target, velocity, master);
-    });
+    } else {
+      sharedAudioEngine.playInstrumentNote(instrumentMode, synthStyle, {
+        stringId: target.id,
+        frequency: target.frequency,
+        velocity,
+        duration: target.decay,
+        volume: target.volume,
+        pan: target.pan,
+        damping: target.damping,
+      });
+    }
+    if (!get().audioReady) {
+      void get().startAudio();
+    }
     studioEvents.emitPluck(id, velocity, position);
     get().registerLastPlucked(target);
   },
@@ -289,9 +347,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   stopAll: () => {
     getAutoPlayer(get, set).stop();
+    sharedAudioEngine.stopAmbience();
     sharedAudioEngine.stopAllDrones();
     const nextStrings = get().strings.map((s) => ({ ...s, sustain: false }));
-    set({ strings: nextStrings, autoPlaying: false, autoProgress: 0 });
+    set({ strings: nextStrings, autoPlaying: false, autoProgress: 0, ambienceType: 'none' });
   },
 
   playTrack: async (track, syncScene = false) => {
@@ -310,13 +369,75 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       get().updateMaster({ referencePitch: track.referencePitch });
     }
     await get().startAudio();
-    const { autoVolume, autoLoop, master } = get();
+    const { autoVolume, autoLoop, master, ambienceFollowPreset, ambienceVolume } = get();
     set({ activeTrackId: track.id, autoPlaying: true });
+    if (ambienceFollowPreset) {
+      const nextAmbience: AmbienceType = track.ambience ?? 'none';
+      set({ ambienceType: nextAmbience });
+      sharedAudioEngine.setAmbience(nextAmbience, ambienceVolume * 0.65);
+    }
     getAutoPlayer(get, set).start(track, {
       volume: autoVolume,
       speed: master.autoPlaySpeed,
       loop: autoLoop,
     });
+  },
+
+  setAmbienceType: (type) => {
+    const { ambienceVolume, master } = get();
+    sharedAudioEngine.unlockSync(master);
+    set({ ambienceType: type });
+    sharedAudioEngine.setAmbience(type, ambienceVolume * 0.65);
+    if (!get().audioReady) {
+      void get().startAudio();
+    }
+  },
+
+  setAmbienceVolume: (volume) => {
+    const { ambienceType } = get();
+    set({ ambienceVolume: volume });
+    if (ambienceType !== 'none') {
+      sharedAudioEngine.setAmbience(ambienceType, volume * 0.65);
+    }
+  },
+
+  setAmbienceFollowPreset: (follow) => set({ ambienceFollowPreset: follow }),
+  setInstrumentMode: (mode) => set({ instrumentMode: mode }),
+  setSynthStyle: (style) => set({ synthStyle: style }),
+
+  loadRealSong: async (song, autoPlay = false) => {
+    const newStrings: StringConfig[] = song.stringFrequencies.map((item, idx) => ({
+      id: `${song.id}-${idx}`,
+      label: item.label,
+      frequency: item.frequency,
+      lengthRatio: suggestedLengthForFrequency(item.frequency),
+      thickness: suggestedThicknessForFrequency(item.frequency),
+      waveform: idx % 2 === 0 ? 'karplus' : 'harmonic',
+      colorMode: 'spectrum',
+      customColor: frequencyToNeonHex(item.frequency),
+      glowIntensity: 1.35,
+      volume: 0.72,
+      pan: Number((-0.35 + (idx / Math.max(1, song.stringFrequencies.length - 1)) * 0.7).toFixed(2)),
+      decay: 3.4,
+      damping: 0.28,
+      harmonics: 0.68,
+      sustain: false,
+      muted: false,
+      solo: false,
+    }));
+    sharedAudioEngine.stopAllDrones();
+    set({
+      strings: newStrings,
+      selectedId: newStrings[0]?.id ?? null,
+      activeSceneId: song.id,
+      activeSceneName: `${song.name} (${song.composer})`,
+    });
+    if (song.recommendedMaster) {
+      get().updateMaster(song.recommendedMaster);
+    }
+    if (autoPlay) {
+      await get().playTrack(song, false);
+    }
   },
 
   stopTrack: () => {
@@ -331,7 +452,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return;
     }
     const track =
-      AUTO_AUDIO_TRACKS.find((t) => t.id === activeTrackId) ?? AUTO_AUDIO_TRACKS[0];
+      AUTO_AUDIO_TRACKS.find((t) => t.id === activeTrackId) ??
+      REAL_SONGS.find((t) => t.id === activeTrackId) ??
+      AUTO_AUDIO_TRACKS[0];
     await get().playTrack(track, false);
   },
 
@@ -365,6 +488,54 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     });
     sharedAudioEngine.applyMasterSettings(nextMaster);
     sharedAudioEngine.syncDrones(nextStrings);
+  },
+
+  resetStudio: () => {
+    get().stopAll();
+    const defaultScene = BUILT_IN_SCENES[0];
+    const nextStrings = defaultScene.strings.map((s) => ({ ...s }));
+    const nextMaster = { ...DEFAULT_MASTER_SETTINGS };
+    set({
+      strings: nextStrings,
+      selectedId: nextStrings[0]?.id ?? null,
+      master: nextMaster,
+      activeSceneId: defaultScene.id,
+      activeSceneName: defaultScene.name,
+      activeTrackId: AUTO_AUDIO_TRACKS[0].id,
+      autoPlaying: false,
+      autoVolume: 0.62,
+      autoLoop: true,
+      autoProgress: 0,
+      lastPluckedInfo: null,
+    });
+    sharedAudioEngine.applyMasterSettings(nextMaster);
+    sharedAudioEngine.syncDrones(nextStrings);
+  },
+
+  resetString: (id) => {
+    const { strings } = get();
+    const target = strings.find((s) => s.id === id);
+    if (!target) return;
+    const builtInMatch = BUILT_IN_SCENES.flatMap((sc) => sc.strings).find((s) => s.id === id);
+    if (builtInMatch) {
+      get().updateString(id, { ...builtInMatch });
+    } else {
+      get().updateString(id, {
+        lengthRatio: suggestedLengthForFrequency(target.frequency),
+        thickness: suggestedThicknessForFrequency(target.frequency),
+        glowIntensity: 1.35,
+        volume: 0.72,
+        pan: 0,
+        decay: 3.2,
+        damping: 0.28,
+        harmonics: 0.68,
+        sustain: false,
+        muted: false,
+        solo: false,
+        colorMode: 'spectrum',
+        customColor: frequencyToNeonHex(target.frequency),
+      });
+    }
   },
 
   saveCurrentScene: async (name, description) => {

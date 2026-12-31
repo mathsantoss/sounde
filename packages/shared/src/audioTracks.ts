@@ -23,8 +23,8 @@ export interface AutoAudioTrack {
   loopBeats: number;
   color: string;
   description: string;
-  /** Optional subtle procedural ambience layer ('rain' | 'wind' | 'none') */
-  ambience: 'rain' | 'wind' | 'none';
+  /** Optional subtle procedural ambience layer */
+  ambience: 'rain' | 'wind' | 'ocean' | 'vinyl' | 'cosmos' | 'none';
   /** Reference tuning (e.g. 432 Hz for meditation) */
   referencePitch: number;
   /** Optional built-in scene ID to match visuals */

@@ -57,7 +57,7 @@ export class StringPhysics {
     state.harmonicBias = string.harmonics;
 
     if (origin) {
-      const count = Math.round(10 + velocity * 14);
+      const count = Math.round(5 + velocity * 7);
       for (let i = 0; i < count; i++) {
         const angle = (Math.random() - 0.5) * Math.PI * 1.4 - Math.PI / 2;
         const speed = 30 + Math.random() * 140 * velocity;
@@ -67,13 +67,13 @@ export class StringPhysics {
           vx: Math.cos(angle) * speed * (Math.random() > 0.5 ? 1 : -1) * 0.65,
           vy: Math.sin(angle) * speed,
           life: 1,
-          maxLife: 0.42 + Math.random() * 0.48,
-          size: 1.5 + Math.random() * 2.6,
+          maxLife: 0.36 + Math.random() * 0.34,
+          size: 1.4 + Math.random() * 2.2,
           color: origin.color,
         });
       }
-      if (this.particles.length > 260) {
-        this.particles.splice(0, this.particles.length - 260);
+      if (this.particles.length > 110) {
+        this.particles.splice(0, this.particles.length - 110);
       }
     }
   }
@@ -129,6 +129,21 @@ export class StringPhysics {
     // Slight pluck-point skew for realism
     const pluckSkew = Math.sin(Math.PI * state.pluckPosition * 1.2);
     return (fundamental + (h2 + h3 + h4) * pluckSkew) * state.energy * maxAmplitude;
+  }
+
+  /** Gently excites harmonically related strings (2x, 3x, 0.5x) for organic resonance. */
+  exciteSympathetic(source: StringConfig, allStrings: StringConfig[], velocity: number): void {
+    const f0 = source.frequency;
+    for (let i = 0; i < allStrings.length; i++) {
+      const other = allStrings[i];
+      if (other.id === source.id || other.muted) continue;
+      const ratio = other.frequency > f0 ? other.frequency / f0 : f0 / other.frequency;
+      const nearestInt = Math.round(ratio);
+      if (nearestInt >= 2 && nearestInt <= 3 && Math.abs(ratio - nearestInt) < 0.045) {
+        const s = this.ensureState(other.id);
+        s.energy = Math.min(1.2, s.energy + velocity * (0.2 / nearestInt));
+      }
+    }
   }
 
   getState(id: string): StringVibrationState {

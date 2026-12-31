@@ -32,8 +32,8 @@ export function PresetsModal() {
     setDescription('');
     setFeedback(
       source === 'api'
-        ? 'Cena salva no backend Hono com sucesso.'
-        : 'Backend offline — cena salva localmente no navegador.',
+        ? 'Cena salva na nuvem com sucesso.'
+        : 'Cena salva neste dispositivo.',
     );
   };
 
@@ -90,7 +90,7 @@ export function PresetsModal() {
           <div>
             <h2 className="font-display text-base font-bold text-white">Biblioteca de Cenas</h2>
             <p className="text-xs text-slate-400">
-              Presets nativos de espectro e cenas personalizadas sincronizadas via API
+              Explore presets prontos ou salve suas próprias combinações de cordas e efeitos
             </p>
           </div>
           <button

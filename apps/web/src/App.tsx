@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Minimize2 } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { StringListPanel } from './components/StringListPanel';
 import { StringStage } from './components/StringStage';
@@ -7,10 +8,16 @@ import { MasterRack } from './components/MasterRack';
 import { AutoAudioPanel } from './components/AutoAudioPanel';
 import { MobileNav } from './components/MobileNav';
 import { useStudioStore } from './store/useStudioStore';
+import { sharedAudioEngine } from './modules/audio/AudioEngine';
+import { sharedWavRecorder } from './modules/audio/wavRecorder';
+import { buildShareUrl, parseSceneFromHash } from './modules/share/sceneUrl';
 
-// Lazy-load modal to keep initial bundle smaller (vercel-react-best-practices)
+// Lazy-load modals to keep initial bundle light and snappy
 const PresetsModal = lazy(() =>
   import('./components/PresetsModal').then((m) => ({ default: m.PresetsModal })),
+);
+const ArCameraModal = lazy(() =>
+  import('./components/ArCameraModal').then((m) => ({ default: m.ArCameraModal })),
 );
 
 export default function App() {
@@ -20,11 +27,32 @@ export default function App() {
   const rightPanelOpen = useStudioStore((s) => s.rightPanelOpen);
   const presetsOpen = useStudioStore((s) => s.presetsOpen);
 
+  const [zenMode, setZenMode] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [arOpen, setArOpen] = useState(false);
+  const [arDelegate, setArDelegate] = useState<'GPU' | 'CPU' | null>(null);
+
+  // Initialize studio and hydrate shared scene from URL hash if present
   useEffect(() => {
     void initStudio();
+    const shared = parseSceneFromHash(window.location.hash);
+    if (shared) {
+      useStudioStore.getState().loadScene({
+        id: 'shared-url',
+        name: shared.name,
+        description: 'Cena carregada via link compartilhado',
+        category: 'custom',
+        strings: shared.strings,
+        master: shared.master,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        builtIn: false,
+      });
+    }
   }, [initStudio]);
 
-  // Global keyboard shortcuts: Space (toggle auto/strum), 1-9 (pluck string)
+  // Global keyboard shortcuts: Space (stop auto/strum), 1-9 (pluck), Z (Zen Mode), Esc (exit Zen / AR)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -32,6 +60,17 @@ export default function App() {
         target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
       ) {
+        return;
+      }
+
+      if (e.code === 'Escape') {
+        setZenMode(false);
+        setArOpen(false);
+        return;
+      }
+
+      if (e.key === 'z' || e.key === 'Z') {
+        setZenMode((prev) => !prev);
         return;
       }
 
@@ -61,61 +100,134 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const handleToggleRecord = useCallback(() => {
+    const state = useStudioStore.getState();
+    if (!recording) {
+      sharedAudioEngine.unlockSync(state.master);
+      const ctx = sharedAudioEngine.getAudioContext();
+      const tap = sharedAudioEngine.getRecordTapNode();
+      if (!ctx || !tap) return;
+      sharedWavRecorder.start(ctx, tap);
+      setRecording(true);
+    } else {
+      const blob = sharedWavRecorder.stop();
+      setRecording(false);
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `sounde-session-${Date.now()}.wav`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+    }
+  }, [recording]);
+
+  const handleShare = useCallback(() => {
+    const { activeSceneName, strings, master } = useStudioStore.getState();
+    const url = buildShareUrl(activeSceneName, strings, master);
+    void navigator.clipboard?.writeText(url);
+    window.history.replaceState(null, '', url);
+    setShareCopied(true);
+    window.setTimeout(() => setShareCopied(false), 1800);
+  }, []);
+
+  const handleArStatus = useCallback(
+    (status: { active: boolean; delegate: 'GPU' | 'CPU' | null }) => {
+      setArDelegate(status.delegate);
+    },
+    [],
+  );
+
   return (
-    <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#06070d] text-slate-100">
-      <TopBar />
+    <div className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#06070d] text-slate-100">
+      {!zenMode ? (
+        <TopBar
+          recording={recording}
+          onToggleRecord={handleToggleRecord}
+          shareCopied={shareCopied}
+          onShare={handleShare}
+          onEnterZen={() => setZenMode(true)}
+          arActive={arOpen}
+          arDelegate={arDelegate}
+          onToggleAr={() => setArOpen((prev) => !prev)}
+        />
+      ) : null}
+
+      {/* Floating exit button in Zen Mode */}
+      {zenMode ? (
+        <button
+          type="button"
+          onClick={() => setZenMode(false)}
+          aria-label="Sair do Modo Zen"
+          className="glass-panel fixed top-3 right-3 z-40 flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-slate-200 transition hover:border-cyan-400/50 hover:text-white"
+        >
+          <Minimize2 className="h-3.5 w-3.5 text-cyan-300" />
+          Sair do Zen (Esc)
+        </button>
+      ) : null}
 
       {/* Desktop cockpit layout (lg+) */}
       <main className="hidden min-h-0 flex-1 overflow-hidden lg:flex">
-        {leftPanelOpen ? <StringListPanel mode="combined" /> : null}
+        {!zenMode && leftPanelOpen ? <StringListPanel mode="combined" /> : null}
         <section className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <StringStage />
         </section>
-        {rightPanelOpen ? <StringInspector /> : null}
+        {!zenMode && rightPanelOpen ? <StringInspector /> : null}
       </main>
 
       {/* Mobile / Tablet tab-based layout (< lg) */}
       <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:hidden">
         <div
           className={`absolute inset-0 ${
-            mobileTab === 'stage' ? 'flex flex-col' : 'pointer-events-none opacity-0'
+            zenMode || mobileTab === 'stage' ? 'flex flex-col' : 'pointer-events-none opacity-0'
           }`}
-          aria-hidden={mobileTab !== 'stage'}
+          aria-hidden={!zenMode && mobileTab !== 'stage'}
         >
           <StringStage />
         </div>
 
-        {mobileTab === 'strings' ? (
+        {!zenMode && mobileTab === 'strings' ? (
           <div className="relative z-10 h-full w-full">
             <StringListPanel mode="strings-only" />
           </div>
         ) : null}
 
-        {mobileTab === 'audio' ? (
+        {!zenMode && mobileTab === 'audio' ? (
           <div className="glass-panel relative z-10 h-full w-full border-0">
             <AutoAudioPanel />
           </div>
         ) : null}
 
-        {mobileTab === 'inspector' ? (
+        {!zenMode && mobileTab === 'inspector' ? (
           <div className="relative z-10 h-full w-full">
             <StringInspector />
           </div>
         ) : null}
 
-        {mobileTab === 'fx' ? (
+        {!zenMode && mobileTab === 'fx' ? (
           <div className="relative z-10 h-full w-full">
             <MasterRack layout="panel" />
           </div>
         ) : null}
       </main>
 
-      <MasterRack layout="bar" />
-      <MobileNav />
+      {!zenMode ? <MasterRack layout="bar" /> : null}
+      {!zenMode ? <MobileNav /> : null}
 
       {presetsOpen ? (
         <Suspense fallback={null}>
           <PresetsModal />
+        </Suspense>
+      ) : null}
+
+      {arOpen ? (
+        <Suspense fallback={null}>
+          <ArCameraModal
+            open={arOpen}
+            onClose={() => setArOpen(false)}
+            onStatusChange={handleArStatus}
+          />
         </Suspense>
       ) : null}
     </div>

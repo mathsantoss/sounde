@@ -19,6 +19,7 @@ export class AutoPlayerEngine {
   private speed = 1.0;
   private timerId: number | null = null;
   private lastTickTime = 0;
+  private lastProgressEmit = 0;
   private currentBeat = 0;
   private callbacks: AutoPlayerCallbacks;
 
@@ -26,7 +27,10 @@ export class AutoPlayerEngine {
     this.callbacks = callbacks;
   }
 
-  start(track: AutoAudioTrack, opts?: { volume?: number; speed?: number; loop?: boolean }): void {
+  start(
+    track: AutoAudioTrack,
+    opts?: { volume?: number; speed?: number; loop?: boolean },
+  ): void {
     this.stop();
     this.track = track;
     if (opts?.volume !== undefined) this.volume = opts.volume;
@@ -35,10 +39,6 @@ export class AutoPlayerEngine {
     this.playing = true;
     this.currentBeat = 0;
     this.lastTickTime = performance.now();
-
-    if (track.ambience !== 'none') {
-      sharedAudioEngine.setAmbience(track.ambience, this.volume * 0.14);
-    }
 
     // Play beat 0 immediately for snappy feedback
     this.triggerRange(0, 0.01, track);
@@ -52,15 +52,11 @@ export class AutoPlayerEngine {
       window.clearInterval(this.timerId);
       this.timerId = null;
     }
-    sharedAudioEngine.stopAmbience();
     this.callbacks.onProgress(0);
   }
 
   setVolume(volume: number): void {
     this.volume = Math.min(1, Math.max(0, volume));
-    if (this.playing && this.track && this.track.ambience !== 'none') {
-      sharedAudioEngine.setAmbience(this.track.ambience, this.volume * 0.14);
-    }
   }
 
   setSpeed(speed: number): void {
@@ -98,7 +94,11 @@ export class AutoPlayerEngine {
     }
 
     this.currentBeat = nextBeat;
-    this.callbacks.onProgress(nextBeat / this.track.loopBeats);
+    // Throttle React progress bar updates to ~10 Hz to avoid unnecessary re-renders
+    if (now - this.lastProgressEmit > 100) {
+      this.lastProgressEmit = now;
+      this.callbacks.onProgress(nextBeat / this.track.loopBeats);
+    }
   }
 
   private triggerRange(start: number, end: number, track: AutoAudioTrack): void {

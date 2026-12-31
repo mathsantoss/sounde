@@ -1,22 +1,60 @@
-import { AUTO_AUDIO_TRACKS } from '@sounde/shared';
-import { CloudRain, Music2, Pause, Play, Repeat, Sparkles, Wind } from 'lucide-react';
+import { useState } from 'react';
+import { AUTO_AUDIO_TRACKS, REAL_SONGS } from '@sounde/shared';
+import {
+  CloudRain,
+  Disc3,
+  Music2,
+  Orbit,
+  Pause,
+  Play,
+  Repeat,
+  Sparkles,
+  VolumeX,
+  Waves,
+  Wind,
+} from 'lucide-react';
+import type { AmbienceType } from '../modules/audio/AudioEngine';
 import { useStudioStore } from '../store/useStudioStore';
 
+const AMBIENCE_OPTIONS: Array<{
+  id: AmbienceType;
+  label: string;
+  color: string;
+  icon: typeof Wind;
+}> = [
+  { id: 'none', label: 'Off', color: '#94a3b8', icon: VolumeX },
+  { id: 'rain', label: 'Chuva', color: '#4d7cff', icon: CloudRain },
+  { id: 'wind', label: 'Brisa', color: '#00e5ff', icon: Wind },
+  { id: 'ocean', label: 'Mar', color: '#00f59b', icon: Waves },
+  { id: 'vinyl', label: 'Vinil', color: '#ffbe0b', icon: Disc3 },
+  { id: 'cosmos', label: 'Cosmos', color: '#b84dff', icon: Orbit },
+];
+
 export function AutoAudioPanel() {
+  const [section, setSection] = useState<'ambient' | 'songs'>('ambient');
   const activeTrackId = useStudioStore((s) => s.activeTrackId);
   const autoPlaying = useStudioStore((s) => s.autoPlaying);
   const autoVolume = useStudioStore((s) => s.autoVolume);
   const autoLoop = useStudioStore((s) => s.autoLoop);
   const autoProgress = useStudioStore((s) => s.autoProgress);
   const autoPlaySpeed = useStudioStore((s) => s.master.autoPlaySpeed);
+  const ambienceType = useStudioStore((s) => s.ambienceType);
+  const ambienceVolume = useStudioStore((s) => s.ambienceVolume);
+  const ambienceFollowPreset = useStudioStore((s) => s.ambienceFollowPreset);
   const playTrack = useStudioStore((s) => s.playTrack);
+  const loadRealSong = useStudioStore((s) => s.loadRealSong);
   const stopTrack = useStudioStore((s) => s.stopTrack);
   const setAutoVolume = useStudioStore((s) => s.setAutoVolume);
   const setAutoLoop = useStudioStore((s) => s.setAutoLoop);
   const setAutoSpeed = useStudioStore((s) => s.setAutoSpeed);
+  const setAmbienceType = useStudioStore((s) => s.setAmbienceType);
+  const setAmbienceVolume = useStudioStore((s) => s.setAmbienceVolume);
+  const setAmbienceFollowPreset = useStudioStore((s) => s.setAmbienceFollowPreset);
 
   const activeTrack =
-    AUTO_AUDIO_TRACKS.find((t) => t.id === activeTrackId) ?? AUTO_AUDIO_TRACKS[0];
+    AUTO_AUDIO_TRACKS.find((t) => t.id === activeTrackId) ??
+    REAL_SONGS.find((t) => t.id === activeTrackId) ??
+    AUTO_AUDIO_TRACKS[0];
 
   return (
     <div className="flex h-full flex-col">
@@ -28,7 +66,7 @@ export function AutoAudioPanel() {
           </h2>
         </div>
         <p className="mt-1 text-[11px] text-slate-400">
-          Trilhas generativas 100% no navegador (zero banda no servidor) — as cordas vibram junto!
+          Escolha uma trilha ambiente em loop para tocar automaticamente enquanto você improvisa nas cordas.
         </p>
       </div>
 
@@ -123,9 +161,169 @@ export function AutoAudioPanel() {
         </div>
       </div>
 
-      {/* Track cards */}
+      {/* Creative Background Ambience Effects */}
+      <div className="border-b border-white/10 bg-white/[0.02] p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+            Efeitos de Fundo
+          </span>
+          <button
+            type="button"
+            onClick={() => setAmbienceFollowPreset(!ambienceFollowPreset)}
+            title="Quando desligado, o fundo não muda automaticamente ao trocar de trilha"
+            className={`cursor-pointer rounded border px-1.5 py-0.5 text-[9px] font-medium transition ${
+              ambienceFollowPreset
+                ? 'border-cyan-400/45 bg-cyan-400/15 text-cyan-200'
+                : 'border-white/10 bg-white/5 text-slate-400'
+            }`}
+          >
+            {ambienceFollowPreset ? 'Seguir trilha: ON' : 'Manual'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5">
+          {AMBIENCE_OPTIONS.map(({ id, label, color, icon: Icon }) => {
+            const active = ambienceType === id;
+            return (
+              <button
+                type="button"
+                key={id}
+                onClick={() => setAmbienceType(id)}
+                className={`flex min-h-[32px] cursor-pointer items-center justify-center gap-1 rounded-md border text-[10px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
+                  active
+                    ? 'border-white/35 bg-white/14 text-white'
+                    : 'border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/10'
+                }`}
+                style={
+                  active
+                    ? { borderColor: `${color}99`, color, boxShadow: `0 0 12px ${color}30` }
+                    : undefined
+                }
+              >
+                <Icon className="h-3 w-3" />
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        {ambienceType !== 'none' ? (
+          <div className="space-y-1 pt-0.5">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="text-slate-400">Volume do fundo</span>
+              <span className="font-mono-tech text-slate-200">
+                {Math.round(ambienceVolume * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={ambienceVolume}
+              style={
+                {
+                  '--slider-accent':
+                    AMBIENCE_OPTIONS.find((o) => o.id === ambienceType)?.color ?? '#00e5ff',
+                } as React.CSSProperties
+              }
+              onChange={(e) => setAmbienceVolume(Number(e.target.value))}
+              className="studio-slider"
+              aria-label="Volume do efeito de fundo"
+            />
+          </div>
+        ) : null}
+      </div>
+
+      {/* Section switcher: Ambient tracks vs Real songs */}
+      <div className="flex gap-1 border-b border-white/10 p-2">
+        <button
+          type="button"
+          onClick={() => setSection('ambient')}
+          className={`flex-1 cursor-pointer rounded-md py-1.5 text-[11px] font-semibold transition ${
+            section === 'ambient'
+              ? 'bg-white/14 text-white'
+              : 'text-slate-400 hover:bg-white/5'
+          }`}
+        >
+          Trilhas ({AUTO_AUDIO_TRACKS.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('songs')}
+          className={`flex-1 cursor-pointer rounded-md py-1.5 text-[11px] font-semibold transition ${
+            section === 'songs'
+              ? 'bg-white/14 text-white'
+              : 'text-slate-400 hover:bg-white/5'
+          }`}
+        >
+          Músicas Reais ({REAL_SONGS.length})
+        </button>
+      </div>
+
+      {/* Track / Song cards */}
       <div className="studio-scroll flex-1 space-y-2 overflow-y-auto p-3">
-        {AUTO_AUDIO_TRACKS.map((track) => {
+        {section === 'songs'
+          ? REAL_SONGS.map((song) => {
+              const isCurrentPlaying = song.id === activeTrackId && autoPlaying;
+              return (
+                <div
+                  key={song.id}
+                  className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 space-y-2 transition hover:border-white/20"
+                  style={
+                    isCurrentPlaying
+                      ? { borderColor: `${song.color}88`, boxShadow: `0 0 18px ${song.color}25` }
+                      : undefined
+                  }
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-display text-sm font-semibold text-white">
+                        {song.name}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {song.composer} · {song.keySignature} · {song.bpm} BPM
+                      </div>
+                    </div>
+                    <span
+                      className="rounded bg-white/10 px-1.5 py-0.5 font-mono-tech text-[9.5px]"
+                      style={{ color: song.color }}
+                    >
+                      {song.stringFrequencies.length} notas
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-snug text-slate-400">{song.description}</p>
+                  <div className="flex gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void loadRealSong(song, false)}
+                      className="flex-1 cursor-pointer rounded-md border border-white/15 bg-white/5 py-1.5 text-[10px] font-medium text-slate-200 hover:bg-white/10"
+                    >
+                      Carregar Cordas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isCurrentPlaying ? stopTrack() : void loadRealSong(song, true)
+                      }
+                      className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-[10px] font-semibold text-slate-950 transition hover:brightness-110"
+                      style={{ backgroundColor: song.color }}
+                    >
+                      {isCurrentPlaying ? (
+                        <>
+                          <Pause className="h-3 w-3 fill-current" /> Pausar
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3 w-3 fill-current" /> Tocar Loop
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          : AUTO_AUDIO_TRACKS.map((track) => {
           const isSelected = track.id === activeTrackId;
           const isCurrentPlaying = isSelected && autoPlaying;
 

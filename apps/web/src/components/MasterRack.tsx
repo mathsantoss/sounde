@@ -1,14 +1,25 @@
-import { formatFrequency, type MasterSettings } from '@sounde/shared';
+import {
+  INSTRUMENT_OPTIONS,
+  SYNTH_STYLE_OPTIONS,
+  formatFrequency,
+  type InstrumentMode,
+  type MasterSettings,
+  type SynthStyle,
+} from '@sounde/shared';
 import { AudioLines, Eye, SlidersHorizontal, Sparkles, Waves } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 
 const SNAP_OPTIONS: Array<{ id: MasterSettings['snapScale']; label: string }> = [
   { id: 'free', label: 'Livre' },
-  { id: 'chromatic', label: 'Cromática' },
+  { id: 'hirajoshi', label: 'Hirajoshi (C-D-Eb-G-Ab)' },
   { id: 'pentatonic', label: 'Pentatônica' },
   { id: 'major', label: 'Maior' },
   { id: 'minor', label: 'Menor' },
-  { id: 'harmonic', label: 'Harmônica' },
+  { id: 'harmonicMinor', label: 'Menor Harmônica' },
+  { id: 'dorian', label: 'Dórico' },
+  { id: 'lydian', label: 'Lídio' },
+  { id: 'chromatic', label: 'Cromática' },
+  { id: 'harmonic', label: 'Série Harmônica' },
 ];
 
 const PITCH_PRESETS = [415, 432, 440, 444];
@@ -16,6 +27,10 @@ const PITCH_PRESETS = [415, 432, 440, 444];
 export function MasterRack({ layout = 'bar' }: { layout?: 'bar' | 'panel' }) {
   const master = useStudioStore((s) => s.master);
   const updateMaster = useStudioStore((s) => s.updateMaster);
+  const instrumentMode = useStudioStore((s) => s.instrumentMode);
+  const synthStyle = useStudioStore((s) => s.synthStyle);
+  const setInstrumentMode = useStudioStore((s) => s.setInstrumentMode);
+  const setSynthStyle = useStudioStore((s) => s.setSynthStyle);
 
   if (layout === 'panel') {
     return (
@@ -109,6 +124,42 @@ export function MasterRack({ layout = 'bar' }: { layout?: 'bar' | 'panel' }) {
 
         <div className="space-y-2 border-t border-white/10 pt-4">
           <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+            Instrumento
+          </p>
+          <div className="grid grid-cols-3 gap-1.5">
+            {INSTRUMENT_OPTIONS.map((inst) => (
+              <button
+                type="button"
+                key={inst.id}
+                onClick={() => setInstrumentMode(inst.id)}
+                className={`min-h-[36px] cursor-pointer rounded-md border text-[11px] font-medium transition ${
+                  instrumentMode === inst.id
+                    ? 'border-white/35 bg-white/15 text-white'
+                    : 'border-white/10 bg-white/5 text-slate-400'
+                }`}
+                style={instrumentMode === inst.id ? { borderColor: inst.color, color: inst.color } : undefined}
+              >
+                {inst.label}
+              </button>
+            ))}
+          </div>
+          {instrumentMode === 'synth' ? (
+            <select
+              value={synthStyle}
+              onChange={(e) => setSynthStyle(e.target.value as SynthStyle)}
+              className="mt-2 min-h-[38px] w-full rounded-lg border border-white/10 bg-black/40 px-3 text-xs text-slate-200 outline-none"
+            >
+              {SYNTH_STYLE_OPTIONS.map((st) => (
+                <option key={st.id} value={st.id} className="bg-[#0c1020]">
+                  Synth: {st.label}
+                </option>
+              ))}
+            </select>
+          ) : null}
+        </div>
+
+        <div className="space-y-2 border-t border-white/10 pt-4">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
             Referência A4 ({master.referencePitch} Hz)
           </p>
           <div className="grid grid-cols-4 gap-1.5">
@@ -147,6 +198,24 @@ export function MasterRack({ layout = 'bar' }: { layout?: 'bar' | 'panel' }) {
         </div>
 
         <div className="grid grid-cols-2 gap-2 border-t border-white/10 pt-4">
+          <button
+            type="button"
+            onClick={() =>
+              updateMaster({
+                audioQuality: master.audioQuality === 'ultra' ? 'balanced' : 'ultra',
+              })
+            }
+            className={`col-span-2 flex min-h-[38px] cursor-pointer items-center justify-center gap-2 rounded-lg border text-xs font-semibold transition ${
+              master.audioQuality === 'ultra'
+                ? 'border-fuchsia-400/55 bg-fuchsia-400/18 text-fuchsia-200'
+                : 'border-white/10 bg-white/5 text-slate-300'
+            }`}
+          >
+            Qualidade Sonora:{' '}
+            {master.audioQuality === 'ultra'
+              ? 'Estúdio (mais harmônicos e ressonância)'
+              : 'Padrão (mais leve e fluida)'}
+          </button>
           <RackToggle
             active={master.showSpectrum}
             label="Espectro FFT"
@@ -242,8 +311,36 @@ export function MasterRack({ layout = 'bar' }: { layout?: 'bar' | 'panel' }) {
         />
       </div>
 
-      {/* Reference pitch + Scale snap + Visual toggles */}
+      {/* Instrument + Synth + Reference pitch + Scale snap + Visual toggles */}
       <div className="flex flex-wrap items-center gap-1.5">
+        <select
+          value={instrumentMode}
+          onChange={(e) => setInstrumentMode(e.target.value as InstrumentMode)}
+          aria-label="Instrumento ativo"
+          className="cursor-pointer rounded-md border border-cyan-400/35 bg-black/35 px-2 py-1 text-[11px] font-semibold text-cyan-200 outline-none"
+        >
+          {INSTRUMENT_OPTIONS.map((inst) => (
+            <option key={inst.id} value={inst.id} className="bg-[#0c1020] text-slate-100">
+              {inst.label}
+            </option>
+          ))}
+        </select>
+
+        {instrumentMode === 'synth' ? (
+          <select
+            value={synthStyle}
+            onChange={(e) => setSynthStyle(e.target.value as SynthStyle)}
+            aria-label="Estilo de Synth"
+            className="cursor-pointer rounded-md border border-fuchsia-400/35 bg-black/35 px-2 py-1 text-[11px] font-medium text-fuchsia-200 outline-none"
+          >
+            {SYNTH_STYLE_OPTIONS.map((st) => (
+              <option key={st.id} value={st.id} className="bg-[#0c1020] text-slate-100">
+                {st.label}
+              </option>
+            ))}
+          </select>
+        ) : null}
+
         <select
           value={master.referencePitch}
           onChange={(e) => updateMaster({ referencePitch: Number(e.target.value) })}
@@ -274,6 +371,23 @@ export function MasterRack({ layout = 'bar' }: { layout?: 'bar' | 'panel' }) {
             ))}
           </select>
         </div>
+
+        <button
+          type="button"
+          onClick={() =>
+            updateMaster({
+              audioQuality: master.audioQuality === 'ultra' ? 'balanced' : 'ultra',
+            })
+          }
+          title="Alternar entre qualidade Padrão (mais fluida) e Estúdio (mais harmônicos e ressonância)"
+          className={`flex min-h-[30px] cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold transition ${
+            master.audioQuality === 'ultra'
+              ? 'border-fuchsia-400/55 bg-fuchsia-400/18 text-fuchsia-200'
+              : 'border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/10'
+          }`}
+        >
+          {master.audioQuality === 'ultra' ? 'Estúdio' : 'Padrão'}
+        </button>
 
         <RackToggle
           active={master.showSpectrum}

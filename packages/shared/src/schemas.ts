@@ -57,12 +57,27 @@ export const MasterSettingsSchema = z.object({
   drive: z.number().min(0).max(1).default(0.08),
   referencePitch: z.number().min(415).max(466).default(440),
   autoPlaySpeed: z.number().min(0.5).max(2.0).default(1.0),
+  /** Links visual string length & thickness to pitch using Mersenne's law */
+  physicsCoupling: z.boolean().default(false),
+  /** 'balanced' (low CPU, cached) vs 'ultra' (6 partials, longer reverb/Karplus, 2x oversample) */
+  audioQuality: z.enum(['balanced', 'ultra']).default('balanced'),
   showSpectrum: z.boolean(),
   showWaveform: z.boolean(),
   showNodes: z.boolean(),
   showLabels: z.boolean(),
   strumEnabled: z.boolean(),
-  snapScale: z.enum(['free', 'chromatic', 'pentatonic', 'major', 'minor', 'harmonic']),
+  snapScale: z.enum([
+    'free',
+    'chromatic',
+    'pentatonic',
+    'hirajoshi',
+    'major',
+    'minor',
+    'harmonicMinor',
+    'dorian',
+    'lydian',
+    'harmonic',
+  ]),
 });
 export type MasterSettings = z.infer<typeof MasterSettingsSchema>;
 
@@ -119,6 +134,8 @@ export const DEFAULT_MASTER_SETTINGS: MasterSettings = {
   drive: 0.08,
   referencePitch: 440,
   autoPlaySpeed: 1.0,
+  physicsCoupling: false,
+  audioQuality: 'balanced',
   showSpectrum: true,
   showWaveform: true,
   showNodes: true,

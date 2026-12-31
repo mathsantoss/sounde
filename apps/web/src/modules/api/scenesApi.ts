@@ -35,12 +35,19 @@ export interface ApiResult<T> {
   source: 'api' | 'local';
 }
 
-export async function checkApiHealth(): Promise<boolean> {
+export interface HealthStatus {
+  online: boolean;
+  latencyMs: number | null;
+}
+
+export async function checkApiHealth(): Promise<HealthStatus> {
+  const start = performance.now();
   try {
     const res = await fetch('/api/health', { signal: AbortSignal.timeout(1800) });
-    return res.ok;
+    const latencyMs = Math.max(1, Math.round(performance.now() - start));
+    return { online: res.ok, latencyMs: res.ok ? latencyMs : null };
   } catch {
-    return false;
+    return { online: false, latencyMs: null };
   }
 }
 

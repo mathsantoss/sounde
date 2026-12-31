@@ -11,6 +11,7 @@
     "test": "node --experimental-strip-types --test src/**/*.test.ts || true"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.5.0",
     "@sounde/shared": "*",
     "lucide-react": "^0.469.0",
     "react": "^19.0.0",

@@ -8,9 +8,21 @@ import {
   resolveStringColor,
   type StringLayout,
 } from '../modules/renderer/NeonStringRenderer';
+import { renderStaticStage } from '../modules/renderer/StaticStageRenderer';
+import {
+  clampPluckPosition,
+  segmentsIntersect,
+  velocityCurve,
+} from '../modules/renderer/geometry';
 import { useStudioStore } from '../store/useStudioStore';
+import type { TrackingHandSnapshot } from '../modules/tracking/HandTrackingController';
 
-export function StringStage() {
+export interface StringStageProps {
+  handsRef?: React.MutableRefObject<TrackingHandSnapshot[]>;
+}
+
+export function StringStage({ handsRef }: StringStageProps) {
+  const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const physicsRef = useRef(new StringPhysics());
@@ -18,15 +30,18 @@ export function StringStage() {
   const hoveredIdRef = useRef<string | null>(null);
   const pointerDownRef = useRef(false);
   const pointerPosRef = useRef<{ x: number; y: number } | null>(null);
-  const lastPointerYRef = useRef<number | null>(null);
+  const prevPointerRef = useRef<{ x: number; y: number } | null>(null);
   const lastStrumTimeRef = useRef<Map<string, number>>(new Map());
+  const lastHudEmitRef = useRef(0);
+  const sizeRef = useRef({ width: 0, height: 0 });
 
   const strings = useStudioStore((s) => s.strings);
+  const showLabels = useStudioStore((s) => s.master.showLabels);
   const selectString = useStudioStore((s) => s.selectString);
   const startAudio = useStudioStore((s) => s.startAudio);
   const registerLastPlucked = useStudioStore((s) => s.registerLastPlucked);
 
-  // Sync imperative pluck events from UI buttons to physics engine
+  // Sync imperative pluck events from UI buttons/auto-player to physics engine
   useEffect(() => {
     return studioEvents.onPluck(({ stringId, velocity = 0.85, position = 0.5 }) => {
       const layout = layoutsRef.current.find((l) => l.string.id === stringId);
@@ -43,33 +58,54 @@ export function StringStage() {
         : undefined;
 
       physicsRef.current.pluck(target, velocity, position, origin);
-      if (origin && sharedAudioEngine.isReady()) {
-        // Sound already triggered if called via store.pluckString; avoid double-plucking
-      }
+      physicsRef.current.exciteSympathetic(target, state.strings, velocity);
     });
   }, []);
 
-  // Main 60fps animation loop decoupled from React re-renders
+  // Redraw static background layer only when strings, labels, or dimensions change
   useEffect(() => {
+    const staticCanvas = staticCanvasRef.current;
+    if (!staticCanvas) return;
+    const sCtx = staticCanvas.getContext('2d');
+    if (!sCtx) return;
+    const { width, height } = sizeRef.current;
+    if (width <= 0 || height <= 0) return;
+
+    const state = useStudioStore.getState();
+    renderStaticStage(sCtx, width, height, state.strings, state.master);
+  }, [strings, showLabels]);
+
+  // Dual-layer 60fps animation loop decoupled from React re-renders
+  useEffect(() => {
+    const staticCanvas = staticCanvasRef.current;
     const canvas = canvasRef.current;
     const container = containerRef.current;
-    if (!canvas || !container) return;
+    if (!staticCanvas || !canvas || !container) return;
+
+    const sCtx = staticCanvas.getContext('2d');
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!sCtx || !ctx) return;
 
     let rafId = 0;
     let lastTime = performance.now();
-    let width = 0;
-    let height = 0;
 
     const resize = () => {
       const rect = container.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      width = Math.max(100, rect.width);
-      height = Math.max(160, rect.height);
+      const width = Math.max(100, rect.width);
+      const height = Math.max(160, rect.height);
+      sizeRef.current = { width, height };
+
+      staticCanvas.width = Math.round(width * dpr);
+      staticCanvas.height = Math.round(height * dpr);
+      sCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const state = useStudioStore.getState();
+      renderStaticStage(sCtx, width, height, state.strings, state.master);
     };
 
     resize();
@@ -81,7 +117,12 @@ export function StringStage() {
       lastTime = now;
 
       const state = useStudioStore.getState();
+      const { width, height } = sizeRef.current;
       physicsRef.current.step(dt, state.strings);
+
+      const activeHands = handsRef?.current;
+      const landmarkOverlay =
+        activeHands && activeHands.length > 0 ? activeHands.map((h) => h.landmarks) : undefined;
 
       layoutsRef.current = renderNeonStage({
         ctx,
@@ -96,6 +137,8 @@ export function StringStage() {
         timeData: sharedAudioEngine.getTimeDomainData(),
         sampleRate: sharedAudioEngine.getSampleRate(),
         pointerPos: pointerPosRef.current,
+        skipStaticLayer: true,
+        handLandmarks: landmarkOverlay,
       });
 
       rafId = requestAnimationFrame(tick);
@@ -107,25 +150,47 @@ export function StringStage() {
       cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, []);
+  }, [handsRef]);
 
-  const triggerHit = (layout: StringLayout, clientX: number, rect: DOMRect, velocity: number) => {
-    const x = clientX - rect.left;
-    const pos = Math.min(0.95, Math.max(0.05, (x - layout.x1) / layout.length));
+  const triggerHit = (layout: StringLayout, x: number, velocity: number) => {
+    const pos = clampPluckPosition(x, layout.x1, layout.length);
     const state = useStudioStore.getState();
     const anySolo = state.strings.some((s) => s.solo);
     if (layout.string.muted || (anySolo && !layout.string.solo)) return;
 
-    void startAudio().then(() => {
+    // Synchronous unlock + pluck inside the user gesture (fixes silent first tap on mobile)
+    sharedAudioEngine.unlockSync(state.master);
+    if (state.instrumentMode === 'strings') {
       sharedAudioEngine.pluck(layout.string, velocity, state.master);
-    });
+    } else {
+      sharedAudioEngine.playInstrumentNote(state.instrumentMode, state.synthStyle, {
+        stringId: layout.string.id,
+        frequency: layout.string.frequency,
+        velocity,
+        duration: layout.string.decay,
+        volume: layout.string.volume,
+        pan: layout.string.pan,
+        damping: layout.string.damping,
+      });
+    }
+    if (!state.audioReady) {
+      void startAudio();
+    }
+
     physicsRef.current.pluck(layout.string, velocity, pos, {
       x: layout.x1 + layout.length * pos,
       y: layout.y,
       color: resolveStringColor(layout.string),
     });
+    physicsRef.current.exciteSympathetic(layout.string, state.strings, velocity);
     selectString(layout.string.id);
-    registerLastPlucked(layout.string);
+
+    // Throttle HUD React updates to ~20 Hz during fast multi-string strums
+    const now = performance.now();
+    if (now - lastHudEmitRef.current > 50) {
+      lastHudEmitRef.current = now;
+      registerLastPlucked(layout.string);
+    }
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -134,12 +199,12 @@ export function StringStage() {
     const y = e.clientY - rect.top;
     pointerDownRef.current = true;
     pointerPosRef.current = { x, y };
-    lastPointerYRef.current = y;
+    prevPointerRef.current = { x, y };
     e.currentTarget.setPointerCapture(e.pointerId);
 
-    const hit = findNearestString(layoutsRef.current, x, y, 24);
+    const hit = findNearestString(layoutsRef.current, x, y, 26);
     if (hit) {
-      triggerHit(hit, e.clientX, rect, 0.92);
+      triggerHit(hit, x, 0.92);
       lastStrumTimeRef.current.set(hit.string.id, performance.now());
     }
   };
@@ -150,54 +215,60 @@ export function StringStage() {
     const y = e.clientY - rect.top;
     pointerPosRef.current = { x, y };
 
-    const near = findNearestString(layoutsRef.current, x, y, 20);
+    const near = findNearestString(layoutsRef.current, x, y, 22);
     hoveredIdRef.current = near?.string.id ?? null;
 
     const state = useStudioStore.getState();
-    if (!pointerDownRef.current || !state.master.strumEnabled || lastPointerYRef.current === null) {
-      lastPointerYRef.current = y;
+    const prev = prevPointerRef.current;
+    prevPointerRef.current = { x, y };
+
+    if (!pointerDownRef.current || !state.master.strumEnabled || !prev) {
       return;
     }
 
-    const prevY = lastPointerYRef.current;
-    const speed = Math.abs(y - prevY);
-    const velocity = Math.min(1.0, Math.max(0.45, 0.48 + speed / 34));
+    // Exact segment intersection prevents tunneling on fast flicks
+    const speed = Math.hypot(x - prev.x, y - prev.y);
+    const velocity = velocityCurve(speed, 38);
     const now = performance.now();
 
-    for (const layout of layoutsRef.current) {
-      const crossed =
-        (prevY < layout.y && y >= layout.y) ||
-        (prevY > layout.y && y <= layout.y) ||
-        Math.abs(y - layout.y) < 10;
-      const withinX = x >= layout.x1 - 24 && x <= layout.x2 + 24;
-      if (!crossed || !withinX) continue;
+    for (let i = 0; i < layoutsRef.current.length; i++) {
+      const layout = layoutsRef.current[i];
+      const intersected = segmentsIntersect(
+        prev.x,
+        prev.y,
+        x,
+        y,
+        layout.x1 - 24,
+        layout.y,
+        layout.x2 + 24,
+        layout.y,
+      );
+      if (!intersected) continue;
 
       const lastHit = lastStrumTimeRef.current.get(layout.string.id) ?? 0;
-      if (now - lastHit > 95) {
+      if (now - lastHit > 90) {
         lastStrumTimeRef.current.set(layout.string.id, now);
-        triggerHit(layout, e.clientX, rect, velocity);
+        triggerHit(layout, x, velocity);
       }
     }
-
-    lastPointerYRef.current = y;
   };
 
   const handlePointerUp = () => {
     pointerDownRef.current = false;
-    lastPointerYRef.current = null;
+    prevPointerRef.current = null;
   };
 
   const handlePointerLeave = () => {
     pointerDownRef.current = false;
     pointerPosRef.current = null;
     hoveredIdRef.current = null;
-    lastPointerYRef.current = null;
+    prevPointerRef.current = null;
   };
 
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden select-none">
       {/* Subtle top spectrum reference bar */}
-      <div className="pointer-events-none absolute top-3 left-6 right-6 z-10 flex items-center justify-between gap-2 text-[10px] font-mono-tech uppercase tracking-wider text-slate-400/75">
+      <div className="pointer-events-none absolute top-3 left-6 right-6 z-20 flex items-center justify-between gap-2 text-[10px] font-mono-tech uppercase tracking-wider text-slate-400/75">
         {SPECTRUM_BANDS.map((band) => (
           <div key={band.id} className="flex items-center gap-1.5">
             <span
@@ -209,20 +280,20 @@ export function StringStage() {
         ))}
       </div>
 
-      {/* Empty hint overlay if 1 string */}
-      {strings.length === 1 && (
-        <div className="pointer-events-none absolute bottom-16 left-1/2 -translate-x-1/2 rounded-full border border-white/10 bg-black/40 px-3 py-1 text-[11px] text-slate-400">
-          Adicione mais cordas na lateral esquerda para compor seu espectro
-        </div>
-      )}
+      {/* Static background canvas (grid, guides, fixed labels) */}
+      <canvas
+        ref={staticCanvasRef}
+        className="pointer-events-none absolute inset-0 z-0 block h-full w-full"
+      />
 
+      {/* Dynamic foreground canvas (vibrating neon strings, FFT, oscilloscope, particles) */}
       <canvas
         ref={canvasRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerLeave}
-        className="block h-full w-full cursor-crosshair touch-none"
+        className="relative z-10 block h-full w-full cursor-crosshair touch-none"
       />
     </div>
   );
@@ -236,7 +307,8 @@ function findNearestString(
 ): StringLayout | null {
   let best: StringLayout | null = null;
   let bestDist = threshold;
-  for (const layout of layouts) {
+  for (let i = 0; i < layouts.length; i++) {
+    const layout = layouts[i];
     if (x < layout.x1 - 28 || x > layout.x2 + 28) continue;
     const dist = Math.abs(y - layout.y);
     if (dist < bestDist) {

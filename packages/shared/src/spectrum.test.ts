@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildScaleTable,
   clampFrequency,
   frequencyToLogNorm,
   logNormToFrequency,
@@ -10,6 +11,8 @@ import {
 } from './spectrum.js';
 import { BUILT_IN_SCENES } from './presets.js';
 import { StudioSceneSchema } from './schemas.js';
+import { DRUM_PADS, SYNTH_STYLE_OPTIONS } from './instruments.js';
+import { REAL_SONGS } from './realSongs.js';
 
 test('logarithmic frequency mapping round-trips accurately', () => {
   for (const freq of [20, 55, 110, 440, 1000, 4200, 16000, 20000]) {
@@ -44,9 +47,36 @@ test('snapFrequencyToScale snaps to harmonic series', () => {
   assert.equal(snapFrequencyToScale(223, 'harmonic'), 220);
 });
 
+test('buildScaleTable produces 24 Hirajoshi (C, D, Eb, G, Ab) frequencies', () => {
+  const table = buildScaleTable('hirajoshi', 36, 24);
+  assert.equal(table.length, 24);
+  const firstFiveNotes = table.slice(0, 5).map((f) => frequencyToNoteInfo(f).noteName);
+  assert.deepEqual(firstFiveNotes, ['C', 'D', 'D#', 'G', 'G#']);
+  for (let i = 1; i < table.length; i++) {
+    assert.ok(table[i] >= table[i - 1], 'Scale table should be monotonically non-decreasing');
+  }
+});
+
 test('all built-in scenes pass Zod schema validation', () => {
   for (const scene of BUILT_IN_SCENES) {
     const parsed = StudioSceneSchema.safeParse(scene);
     assert.equal(parsed.success, true, `Preset ${scene.id} failed validation`);
   }
+});
+
+test('all real songs have valid frequencies, steps, and BPM', () => {
+  assert.ok(REAL_SONGS.length >= 6);
+  for (const song of REAL_SONGS) {
+    assert.ok(song.bpm > 0);
+    assert.ok(song.stringFrequencies.length >= 4);
+    for (const s of song.stringFrequencies) {
+      assert.ok(s.frequency >= 20 && s.frequency <= 20000);
+    }
+    for (const step of song.steps) {
+      assert.ok(step.frequency >= 20 && step.frequency <= 20000);
+      assert.ok(step.beat >= 0 && step.beat < song.loopBeats);
+    }
+  }
+  assert.equal(DRUM_PADS.length, 6);
+  assert.equal(SYNTH_STYLE_OPTIONS.length, 5);
 });

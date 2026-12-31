@@ -1,28 +1,22 @@
-import type { MasterSettings, StringConfig } from '@sounde/shared';
+import type { DrumPadId, InstrumentMode, MasterSettings, StringConfig, SynthStyle } from '@sounde/shared';
+import { AmbienceEngine, type AmbienceType } from './ambienceEngine';
+import { DroneManager } from './droneManager';
+import { DrumEngine } from './drumEngine';
+import { KarplusFallbackCache } from './karplusFallback';
 
-interface DroneVoice {
-  oscillators: OscillatorNode[];
-  gains: GainNode[];
-  filter: BiquadFilterNode;
-  panner: StereoPannerNode;
-  output: GainNode;
-}
+export type { AmbienceType };
 
-interface AmbienceVoice {
-  source: AudioBufferSourceNode;
-  filter: BiquadFilterNode;
-  gain: GainNode;
-  type: 'rain' | 'wind';
-}
+const BALANCED_VOICES = 18;
+const ULTRA_VOICES = 28;
+const BALANCED_KARPLUS_DURATION = 4.2;
+const ULTRA_KARPLUS_DURATION = 7.5;
 
 function makeDriveCurve(amount: number): Float32Array<ArrayBuffer> {
   const k = Math.max(0, amount) * 18;
   const samples = 512;
   const curve = new Float32Array(new ArrayBuffer(samples * 4));
   if (k <= 0.01) {
-    for (let i = 0; i < samples; i++) {
-      curve[i] = (i * 2) / samples - 1;
-    }
+    for (let i = 0; i < samples; i++) curve[i] = (i * 2) / samples - 1;
     return curve;
   }
   const deg = Math.PI / 180;
@@ -34,8 +28,9 @@ function makeDriveCurve(amount: number): Float32Array<ArrayBuffer> {
 }
 
 /**
- * Decoupled Web Audio API synthesis engine.
- * Zero React dependencies; controlled via clean imperative methods.
+ * Decoupled Web Audio API orchestrator.
+ * Delegates ambience textures, sustained drones, and Karplus fallback synthesis
+ * to dedicated cohesive modules for maximum maintainability and low coupling.
  */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -54,17 +49,26 @@ export class AudioEngine {
   private freqData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(0));
   private timeData: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(0));
 
-  private drones = new Map<string, DroneVoice>();
-  private ambience: AmbienceVoice | null = null;
+  private readonly ambienceEngine = new AmbienceEngine();
+  private readonly droneManager = new DroneManager();
+  private readonly drumEngine = new DrumEngine();
+  private readonly karplusFallback = new KarplusFallbackCache();
+
+  private workletNode: AudioWorkletNode | null = null;
+  private workletLoading = false;
+  private workletReady = false;
   private initialized = false;
   private masterSettings: MasterSettings | null = null;
   private lastDrive = -1;
+  private activeVoices = 0;
+  private quality: 'balanced' | 'ultra' = 'ultra';
 
   isReady(): boolean {
     return this.initialized && this.ctx !== null && this.ctx.state === 'running';
   }
 
-  async ensureStarted(master?: MasterSettings): Promise<boolean> {
+  /** Synchronously creates and resumes AudioContext inside a user gesture (mobile fix). */
+  unlockSync(master?: MasterSettings): boolean {
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
@@ -74,15 +78,15 @@ export class AudioEngine {
       this.buildMasterGraph(this.ctx);
       this.initialized = true;
     }
+    if (master) this.applyMasterSettings(master);
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    return this.ctx.state === 'running' || this.initialized;
+  }
 
-    if (master) {
-      this.applyMasterSettings(master);
-    }
-
-    if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
-    }
-
+  async ensureStarted(master?: MasterSettings): Promise<boolean> {
+    this.unlockSync(master);
+    if (!this.ctx) return false;
+    if (this.ctx.state === 'suspended') await this.ctx.resume();
     return this.ctx.state === 'running';
   }
 
@@ -107,18 +111,16 @@ export class AudioEngine {
     this.compressor.release.value = 0.16;
 
     this.analyser = ctx.createAnalyser();
-    this.analyser.fftSize = 2048;
-    this.analyser.smoothingTimeConstant = 0.82;
+    this.analyser.fftSize = 1024;
+    this.analyser.smoothingTimeConstant = 0.8;
     this.freqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
     this.timeData = new Float32Array(new ArrayBuffer(this.analyser.fftSize));
 
-    // Reverb send
     this.reverbNode = ctx.createConvolver();
-    this.reverbNode.buffer = this.createImpulseResponse(ctx, 2.9, 2.4);
+    this.reverbNode.buffer = this.createImpulseResponse(ctx, 3.2, 2.4);
     this.reverbWet = ctx.createGain();
     this.reverbWet.gain.value = 0.34;
 
-    // Delay send
     this.delayNode = ctx.createDelay(1.2);
     this.delayNode.delayTime.value = 0.28;
     this.delayFeedback = ctx.createGain();
@@ -126,7 +128,6 @@ export class AudioEngine {
     this.delayWet = ctx.createGain();
     this.delayWet.gain.value = 0.16;
 
-    // Routing: drive -> filter -> dry/reverb/delay -> masterGain -> compressor -> analyser -> speakers
     this.driveShaper.connect(this.masterFilter);
     this.masterFilter.connect(this.masterGain);
 
@@ -143,25 +144,63 @@ export class AudioEngine {
     this.masterGain.connect(this.compressor);
     this.compressor.connect(this.analyser);
     this.analyser.connect(ctx.destination);
+
+    void this.initKarplusWorklet(ctx);
+  }
+
+  private async initKarplusWorklet(ctx: AudioContext): Promise<void> {
+    if (this.workletLoading || this.workletReady || !ctx.audioWorklet) return;
+    this.workletLoading = true;
+    try {
+      await ctx.audioWorklet.addModule('/worklets/karplus-processor.js');
+      const node = new AudioWorkletNode(ctx, 'karplus-strong-processor', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      });
+      const input = this.getInputNode();
+      if (input) node.connect(input);
+      this.workletNode = node;
+      this.workletReady = true;
+    } catch {
+      this.workletReady = false;
+    } finally {
+      this.workletLoading = false;
+    }
   }
 
   private createImpulseResponse(ctx: AudioContext, duration: number, decay: number): AudioBuffer {
-    const sampleRate = ctx.sampleRate;
-    const length = Math.floor(sampleRate * duration);
-    const impulse = ctx.createBuffer(2, length, sampleRate);
+    const length = Math.floor(ctx.sampleRate * duration);
+    const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
       const channel = impulse.getChannelData(ch);
       for (let i = 0; i < length; i++) {
-        const env = Math.pow(1 - i / length, decay);
-        channel[i] = (Math.random() * 2 - 1) * env * 0.65;
+        channel[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, decay) * 0.65;
       }
     }
     return impulse;
   }
 
   private pitchFactor(overridePitch?: number): number {
-    const ref = overridePitch ?? this.masterSettings?.referencePitch ?? 440;
-    return ref / 440;
+    return (overridePitch ?? this.masterSettings?.referencePitch ?? 440) / 440;
+  }
+
+  private getInputNode(): AudioNode | null {
+    return this.driveShaper ?? this.masterFilter;
+  }
+
+  private reserveVoice(): boolean {
+    const cap = this.quality === 'ultra' ? ULTRA_VOICES : BALANCED_VOICES;
+    if (this.activeVoices >= cap) return false;
+    this.activeVoices++;
+    return true;
+  }
+
+  private releaseVoiceAfter(node: AudioScheduledSourceNode): void {
+    node.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      node.disconnect();
+    };
   }
 
   applyMasterSettings(settings: MasterSettings): void {
@@ -191,54 +230,52 @@ export class AudioEngine {
       this.driveShaper.curve = makeDriveCurve(drive);
       this.lastDrive = drive;
     }
+
+    const nextQuality = settings.audioQuality ?? 'ultra';
+    if (nextQuality !== this.quality) {
+      this.quality = nextQuality;
+      this.driveShaper.oversample = nextQuality === 'ultra' ? '2x' : 'none';
+      if (this.reverbNode) {
+        this.reverbNode.buffer = this.createImpulseResponse(
+          this.ctx,
+          nextQuality === 'ultra' ? 3.2 : 2.4,
+          2.4,
+        );
+      }
+    }
   }
 
-  private getInputNode(): AudioNode | null {
-    return this.driveShaper ?? this.masterFilter;
-  }
-
-  /** Triggers a plucked note for a given string configuration and velocity (0.1..1). */
   pluck(string: StringConfig, velocity = 0.85, master?: MasterSettings): void {
     if (string.muted) return;
-    if (master && master !== this.masterSettings) {
-      this.applyMasterSettings(master);
-    }
+    if (master && master !== this.masterSettings) this.applyMasterSettings(master);
     if (!this.ctx || !this.getInputNode()) return;
-
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
 
     const scaledFreq = Math.min(20000, Math.max(20, string.frequency * this.pitchFactor()));
     const effective = { ...string, frequency: scaledFreq };
     const clampedVel = Math.min(1, Math.max(0.12, velocity));
 
-    if (effective.waveform === 'karplus') {
-      this.playKarplusPluck(effective, clampedVel);
-    } else if (effective.waveform === 'harmonic') {
-      this.playHarmonicPluck(effective, clampedVel);
-    } else {
-      this.playOscillatorPluck(effective, clampedVel);
-    }
+    if (effective.waveform === 'karplus') this.playKarplusPluck(effective, clampedVel);
+    else if (effective.waveform === 'harmonic') this.playHarmonicPluck(effective, clampedVel);
+    else this.playOscillatorPluck(effective, clampedVel);
   }
 
-  /** Lightweight trigger used by the built-in auto-play audio tracks. */
   playAutoNote(opts: {
+    stringId?: string;
     frequency: number;
     velocity: number;
     duration: number;
     waveform: 'karplus' | 'harmonic' | 'sine' | 'triangle' | 'sawtooth';
     pan?: number;
     volume?: number;
+    damping?: number;
     referencePitch?: number;
   }): void {
     if (!this.ctx || !this.getInputNode()) return;
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
     const freq = Math.min(20000, Math.max(20, opts.frequency * this.pitchFactor(opts.referencePitch)));
     const temp: StringConfig = {
-      id: 'auto',
+      id: opts.stringId ?? 'auto',
       label: 'auto',
       frequency: freq,
       lengthRatio: 0.7,
@@ -250,7 +287,7 @@ export class AudioEngine {
       volume: opts.volume ?? 0.6,
       pan: opts.pan ?? 0,
       decay: opts.duration,
-      damping: 0.3,
+      damping: opts.damping ?? 0.3,
       harmonics: 0.62,
       sustain: false,
       muted: false,
@@ -262,135 +299,38 @@ export class AudioEngine {
     else this.playOscillatorPluck(temp, vel);
   }
 
-  /** Starts/switches a subtle procedural ambience layer ('rain' | 'wind' | 'none'). */
-  setAmbience(type: 'rain' | 'wind' | 'none', volume = 0.08): void {
-    if (!this.ctx || !this.masterGain) return;
-    if (type === 'none') {
-      this.stopAmbience();
-      return;
-    }
-    if (this.ambience && this.ambience.type === type) {
-      this.ambience.gain.gain.setTargetAtTime(volume, this.ctx.currentTime, 0.25);
-      return;
-    }
-    this.stopAmbience();
-
-    const ctx = this.ctx;
-    const sampleRate = ctx.sampleRate;
-    const length = sampleRate * 4;
-    const buffer = ctx.createBuffer(2, length, sampleRate);
-
-    for (let ch = 0; ch < 2; ch++) {
-      const data = buffer.getChannelData(ch);
-      let b0 = 0;
-      let b1 = 0;
-      let b2 = 0;
-      for (let i = 0; i < length; i++) {
-        const white = Math.random() * 2 - 1;
-        b0 = 0.997 * b0 + white * 0.029;
-        b1 = 0.985 * b1 + white * 0.032;
-        b2 = 0.95 * b2 + white * 0.048;
-        data[i] = (b0 + b1 + b2 + white * 0.08) * 0.8;
-      }
-    }
-
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.loop = true;
-
-    const filter = ctx.createBiquadFilter();
-    if (type === 'rain') {
-      filter.type = 'bandpass';
-      filter.frequency.value = 1850;
-      filter.Q.value = 0.45;
-    } else {
-      filter.type = 'lowpass';
-      filter.frequency.value = 420;
-      filter.Q.value = 0.7;
-    }
-
-    const gain = ctx.createGain();
-    const now = ctx.currentTime;
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(volume, now + 0.8);
-
-    source.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    source.start(now);
-
-    this.ambience = { source, filter, gain, type };
-  }
-
-  stopAmbience(): void {
-    if (!this.ambience || !this.ctx) return;
-    const active = this.ambience;
-    this.ambience = null;
-    const now = this.ctx.currentTime;
-    active.gain.gain.cancelScheduledValues(now);
-    active.gain.gain.setValueAtTime(Math.max(0.0001, active.gain.gain.value), now);
-    active.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-    window.setTimeout(() => {
-      try {
-        active.source.stop();
-        active.source.disconnect();
-      } catch {
-        // already stopped
-      }
-      active.filter.disconnect();
-      active.gain.disconnect();
-    }, 420);
-  }
-
   private playKarplusPluck(string: StringConfig, velocity: number): void {
+    if (this.workletReady && this.workletNode) {
+      this.workletNode.port.postMessage({
+        type: 'pluck',
+        stringId: string.id,
+        frequency: string.frequency,
+        velocity,
+        decay: string.decay,
+        damping: string.damping,
+        harmonics: string.harmonics,
+        volume: string.volume,
+        pan: string.pan,
+      });
+      return;
+    }
+
     const input = this.getInputNode();
-    if (!this.ctx || !input) return;
+    if (!this.ctx || !input || !this.reserveVoice()) return;
     const ctx = this.ctx;
-    const sampleRate = ctx.sampleRate;
-    const freq = Math.min(sampleRate / 4, Math.max(20, string.frequency));
-    const duration = Math.min(string.decay, 8);
-    const totalSamples = Math.floor(sampleRate * duration);
-    const period = Math.max(2, Math.round(sampleRate / freq));
-
-    const buffer = ctx.createBuffer(1, totalSamples, sampleRate);
-    const output = buffer.getChannelData(0);
-
-    const ring = new Float32Array(period);
-    const brightness = 0.25 + string.harmonics * 0.75;
-    let prevNoise = 0;
-    for (let i = 0; i < period; i++) {
-      const white = Math.random() * 2 - 1;
-      prevNoise = prevNoise * (1 - brightness) + white * brightness;
-      ring[i] = prevNoise;
-    }
-
-    const baseDecay = Math.pow(0.002, 1 / Math.max(2, duration * freq));
-    const dampingBlend = 0.5 - string.damping * 0.12;
-    const feedback = Math.min(0.9992, Math.max(0.92, baseDecay));
-
-    let ptr = 0;
-    for (let i = 0; i < totalSamples; i++) {
-      const current = ring[ptr];
-      const next = ring[(ptr + 1) % period];
-      const filtered = (current * (1 - dampingBlend) + next * dampingBlend) * feedback;
-      ring[ptr] = filtered;
-      output[i] = current;
-      ptr = (ptr + 1) % period;
-    }
+    const maxDur = this.quality === 'ultra' ? ULTRA_KARPLUS_DURATION : BALANCED_KARPLUS_DURATION;
+    const buffer = this.karplusFallback.getOrBuild(ctx, string, maxDur);
+    const duration = Math.min(string.decay, maxDur);
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = Math.min(20000, Math.max(250, freq * (4 + (1 - string.damping) * 14)));
-
+    filter.frequency.value = Math.min(20000, Math.max(250, string.frequency * (4 + (1 - string.damping) * 14)));
     const gain = ctx.createGain();
     const now = ctx.currentTime;
-    const level = Math.min(0.95, string.volume * velocity * 0.55);
-    gain.gain.setValueAtTime(level, now);
+    gain.gain.setValueAtTime(Math.min(0.95, string.volume * velocity * 0.55), now);
     gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
-
     const panner = ctx.createStereoPanner();
     panner.pan.value = string.pan;
 
@@ -398,234 +338,372 @@ export class AudioEngine {
     filter.connect(gain);
     gain.connect(panner);
     panner.connect(input);
-
+    this.releaseVoiceAfter(source);
     source.start(now);
-    source.stop(now + duration + 0.05);
+    source.stop(now + duration + 0.04);
   }
 
   private playHarmonicPluck(string: StringConfig, velocity: number): void {
     const input = this.getInputNode();
-    if (!this.ctx || !input) return;
+    if (!this.ctx || !input || !this.reserveVoice()) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const duration = Math.min(string.decay, 9);
+    const duration = Math.min(string.decay, 6.5);
 
     const panner = ctx.createStereoPanner();
     panner.pan.value = string.pan;
     panner.connect(input);
 
     const masterStrGain = ctx.createGain();
-    const level = Math.min(0.7, string.volume * velocity * 0.34);
     masterStrGain.gain.setValueAtTime(0.0001, now);
-    masterStrGain.gain.linearRampToValueAtTime(level, now + 0.008);
+    masterStrGain.gain.linearRampToValueAtTime(Math.min(0.7, string.volume * velocity * 0.34), now + 0.008);
     masterStrGain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
     masterStrGain.connect(panner);
 
-    const partials = [1, 2, 3, 4, 5, 6];
+    const partials = this.quality === 'ultra' ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4];
     for (let i = 0; i < partials.length; i++) {
       const ratio = partials[i];
       const freq = string.frequency * ratio;
       if (freq > ctx.sampleRate / 2.2) break;
-
       const osc = ctx.createOscillator();
       osc.type = i === 0 ? 'sine' : 'triangle';
       osc.frequency.setValueAtTime(freq, now);
-
       const pGain = ctx.createGain();
-      const partialAmp = i === 0 ? 1 : string.harmonics / Math.pow(ratio, 1.35);
+      const partialAmp = i === 0 ? 1 : string.harmonics / Math.pow(ratio, 1.32);
       pGain.gain.setValueAtTime(Math.max(0.0001, partialAmp * 0.65), now);
-      const partialDecay = Math.max(0.18, duration / (1 + i * (0.28 + string.damping * 0.65)));
-      pGain.gain.exponentialRampToValueAtTime(0.0001, now + partialDecay);
-
+      pGain.gain.exponentialRampToValueAtTime(
+        0.0001,
+        now + Math.max(0.18, duration / (1 + i * (0.28 + string.damping * 0.65))),
+      );
       osc.connect(pGain);
       pGain.connect(masterStrGain);
+      if (i === 0) this.releaseVoiceAfter(osc);
       osc.start(now);
-      osc.stop(now + duration + 0.05);
+      osc.stop(now + duration + 0.04);
     }
   }
 
   private playOscillatorPluck(string: StringConfig, velocity: number): void {
     const input = this.getInputNode();
-    if (!this.ctx || !input) return;
+    if (!this.ctx || !input || !this.reserveVoice()) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const duration = Math.min(string.decay, 9);
+    const duration = Math.min(string.decay, 6.5);
 
     const osc = ctx.createOscillator();
     osc.type = string.waveform as OscillatorType;
     osc.frequency.setValueAtTime(string.frequency, now);
 
-    const overtone = ctx.createOscillator();
-    overtone.type = 'sine';
-    overtone.frequency.setValueAtTime(Math.min(ctx.sampleRate / 2.2, string.frequency * 2), now);
-    const overtoneGain = ctx.createGain();
-    overtoneGain.gain.value = string.harmonics * 0.25;
-
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    const peakCutoff = Math.min(
-      20000,
-      Math.max(180, string.frequency * (5 + (1 - string.damping) * 14)),
+    filter.frequency.setValueAtTime(
+      Math.min(20000, Math.max(180, string.frequency * (5 + (1 - string.damping) * 14))),
+      now,
     );
-    filter.frequency.setValueAtTime(peakCutoff, now);
     filter.frequency.exponentialRampToValueAtTime(
       Math.max(120, string.frequency * (1.4 + (1 - string.damping) * 2.4)),
       now + duration * 0.75,
     );
 
     const gain = ctx.createGain();
-    const level = Math.min(0.85, string.volume * velocity * 0.36);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(level, now + 0.007);
+    gain.gain.linearRampToValueAtTime(Math.min(0.85, string.volume * velocity * 0.36), now + 0.007);
     gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
 
     const panner = ctx.createStereoPanner();
     panner.pan.value = string.pan;
 
     osc.connect(filter);
-    overtone.connect(overtoneGain);
-    overtoneGain.connect(filter);
     filter.connect(gain);
     gain.connect(panner);
     panner.connect(input);
 
+    if (string.harmonics > 0.12 && string.frequency * 2 < ctx.sampleRate / 2.2) {
+      const overtone = ctx.createOscillator();
+      overtone.type = 'sine';
+      overtone.frequency.setValueAtTime(string.frequency * 2, now);
+      const overtoneGain = ctx.createGain();
+      overtoneGain.gain.value = string.harmonics * 0.24;
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(filter);
+      overtone.start(now);
+      overtone.stop(now + duration + 0.04);
+    }
+
+    this.releaseVoiceAfter(osc);
     osc.start(now);
-    overtone.start(now);
-    osc.stop(now + duration + 0.05);
-    overtone.stop(now + duration + 0.05);
+    osc.stop(now + duration + 0.04);
   }
 
-  /** Keeps continuous sustain/drone voices synchronized with the active strings list. */
-  syncDrones(strings: StringConfig[]): void {
-    if (!this.ctx || !this.getInputNode()) return;
-    const anySolo = strings.some((s) => s.solo);
-    const activeIds = new Set<string>();
-
-    for (const s of strings) {
-      const audible = s.sustain && !s.muted && (!anySolo || s.solo);
-      if (!audible) continue;
-      activeIds.add(s.id);
-
-      const existing = this.drones.get(s.id);
-      if (existing) {
-        this.updateDroneVoice(existing, s);
-      } else {
-        this.drones.set(s.id, this.createDroneVoice(s));
-      }
-    }
-
-    for (const [id, voice] of this.drones.entries()) {
-      if (!activeIds.has(id)) {
-        this.disposeDroneVoice(voice);
-        this.drones.delete(id);
-      }
-    }
+  playDrum(padId: DrumPadId, velocity = 0.85): void {
+    const input = this.getInputNode();
+    if (!this.ctx || !input) return;
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    this.drumEngine.play(this.ctx, input, padId, velocity);
   }
 
-  private createDroneVoice(s: StringConfig): DroneVoice {
-    const ctx = this.ctx!;
+  playSynthVoice(opts: {
+    frequency: number;
+    velocity?: number;
+    duration?: number;
+    style: SynthStyle;
+    volume?: number;
+    pan?: number;
+    stringId?: string;
+    damping?: number;
+  }): void {
+    const input = this.getInputNode();
+    if (!this.ctx || !input) return;
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
+
+    const freq = Math.min(20000, Math.max(20, opts.frequency * this.pitchFactor()));
+    const vel = Math.min(1, Math.max(0.12, opts.velocity ?? 0.8));
+    const dur = Math.min(9, Math.max(0.25, opts.duration ?? 2.8));
+    const vol = opts.volume ?? 0.68;
+
+    if (opts.style === 'karplus') {
+      this.playKarplusPluck(
+        {
+          id: opts.stringId ?? 'synth',
+          label: 'synth',
+          frequency: freq,
+          lengthRatio: 0.7,
+          thickness: 2.5,
+          waveform: 'karplus',
+          colorMode: 'spectrum',
+          customColor: '#00e5ff',
+          glowIntensity: 1.2,
+          volume: vol,
+          pan: opts.pan ?? 0,
+          decay: dur,
+          damping: opts.damping ?? 0.25,
+          harmonics: 0.72,
+          sustain: false,
+          muted: false,
+          solo: false,
+        },
+        vel,
+      );
+      return;
+    }
+
+    if (!this.reserveVoice()) return;
+    const ctx = this.ctx;
     const now = ctx.currentTime;
-    const input = this.getInputNode()!;
-    const freq = Math.min(20000, Math.max(20, s.frequency * this.pitchFactor()));
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = opts.pan ?? 0;
+    panner.connect(input);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = Math.min(18000, Math.max(160, freq * (2 + (1 - s.damping) * 8)));
+    const gain = ctx.createGain();
+    filter.connect(gain);
+    gain.connect(panner);
 
-    const output = ctx.createGain();
-    output.gain.setValueAtTime(0.0001, now);
-    output.gain.linearRampToValueAtTime(s.volume * 0.22, now + 0.35);
+    if (opts.style === 'bright') {
+      filter.frequency.setValueAtTime(Math.min(18000, freq * 8), now);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(260, freq * 2.2), now + dur * 0.7);
+      filter.Q.value = 1.4;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol * vel * 0.28, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
-    const panner = ctx.createStereoPanner();
-    panner.pan.value = s.pan;
-
-    const osc1 = ctx.createOscillator();
-    osc1.type =
-      s.waveform === 'karplus' || s.waveform === 'harmonic'
-        ? 'sine'
-        : (s.waveform as OscillatorType);
-    osc1.frequency.value = freq;
-
-    const gain1 = ctx.createGain();
-    gain1.gain.value = 0.85;
-
-    const osc2 = ctx.createOscillator();
-    osc2.type = 'triangle';
-    osc2.frequency.value = Math.min(ctx.sampleRate / 2.2, freq * 2);
-    osc2.detune.value = 3;
-
-    const gain2 = ctx.createGain();
-    gain2.gain.value = s.harmonics * 0.28;
-
-    osc1.connect(gain1);
-    gain1.connect(filter);
-    osc2.connect(gain2);
-    gain2.connect(filter);
-    filter.connect(output);
-    output.connect(panner);
-    panner.connect(input);
-
-    osc1.start(now);
-    osc2.start(now);
-
-    return {
-      oscillators: [osc1, osc2],
-      gains: [gain1, gain2],
-      filter,
-      panner,
-      output,
-    };
-  }
-
-  private updateDroneVoice(voice: DroneVoice, s: StringConfig): void {
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const freq = Math.min(20000, Math.max(20, s.frequency * this.pitchFactor()));
-    const type: OscillatorType =
-      s.waveform === 'karplus' || s.waveform === 'harmonic'
-        ? 'sine'
-        : (s.waveform as OscillatorType);
-    if (voice.oscillators[0].type !== type) {
-      voice.oscillators[0].type = type;
+      const o1 = ctx.createOscillator();
+      const o2 = ctx.createOscillator();
+      o1.type = 'sawtooth';
+      o2.type = 'sawtooth';
+      o1.frequency.setValueAtTime(freq, now);
+      o2.frequency.setValueAtTime(freq, now);
+      o1.detune.value = -7;
+      o2.detune.value = 7;
+      o1.connect(filter);
+      o2.connect(filter);
+      this.releaseVoiceAfter(o1);
+      o1.start(now);
+      o2.start(now);
+      o1.stop(now + dur + 0.05);
+      o2.stop(now + dur + 0.05);
+      return;
     }
-    voice.oscillators[0].frequency.setTargetAtTime(freq, now, 0.04);
-    voice.oscillators[1].frequency.setTargetAtTime(Math.min(ctx.sampleRate / 2.2, freq * 2), now, 0.04);
-    voice.gains[1].gain.setTargetAtTime(s.harmonics * 0.28, now, 0.04);
-    voice.filter.frequency.setTargetAtTime(
-      Math.min(18000, Math.max(160, freq * (2 + (1 - s.damping) * 8))),
-      now,
-      0.04,
-    );
-    voice.output.gain.setTargetAtTime(s.volume * 0.22, now, 0.06);
-    voice.panner.pan.setTargetAtTime(s.pan, now, 0.04);
+
+    if (opts.style === 'warm') {
+      filter.frequency.setValueAtTime(Math.min(6000, freq * 3.5), now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol * vel * 0.34, now + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + dur + 0.4);
+
+      const o1 = ctx.createOscillator();
+      const o2 = ctx.createOscillator();
+      o1.type = 'triangle';
+      o2.type = 'sine';
+      o1.frequency.setValueAtTime(freq, now);
+      o2.frequency.setValueAtTime(freq * 1.004, now);
+      o1.connect(filter);
+      o2.connect(filter);
+      this.releaseVoiceAfter(o1);
+      o1.start(now);
+      o2.start(now);
+      o1.stop(now + dur + 0.45);
+      o2.stop(now + dur + 0.45);
+      return;
+    }
+
+    if (opts.style === 'fm-bell') {
+      filter.frequency.setValueAtTime(16000, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol * vel * 0.32, now + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+      const carrier = ctx.createOscillator();
+      const mod = ctx.createOscillator();
+      const modGain = ctx.createGain();
+      carrier.type = 'sine';
+      mod.type = 'sine';
+      carrier.frequency.setValueAtTime(freq, now);
+      mod.frequency.setValueAtTime(freq * 2.0, now);
+      modGain.gain.setValueAtTime(freq * 1.6 * vel, now);
+      modGain.gain.exponentialRampToValueAtTime(1, now + dur * 0.45);
+      mod.connect(modGain);
+      modGain.connect(carrier.frequency);
+      carrier.connect(filter);
+      this.releaseVoiceAfter(carrier);
+      carrier.start(now);
+      mod.start(now);
+      carrier.stop(now + dur + 0.05);
+      mod.stop(now + dur + 0.05);
+      return;
+    }
+
+    // sub-bass
+    filter.frequency.setValueAtTime(Math.max(120, Math.min(900, freq * 2.6)), now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(vol * vel * 0.48, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(freq > 180 ? freq * 0.5 : freq, now);
+    sub.connect(filter);
+    this.releaseVoiceAfter(sub);
+    sub.start(now);
+    sub.stop(now + dur + 0.05);
   }
 
-  private disposeDroneVoice(voice: DroneVoice): void {
-    if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    voice.output.gain.cancelScheduledValues(now);
-    voice.output.gain.setValueAtTime(Math.max(0.0001, voice.output.gain.value), now);
-    voice.output.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
-    window.setTimeout(() => {
-      for (const osc of voice.oscillators) {
-        try {
-          osc.stop();
-          osc.disconnect();
-        } catch {
-          // ignore already stopped
-        }
-      }
-      voice.output.disconnect();
-      voice.panner.disconnect();
-      voice.filter.disconnect();
-    }, 240);
+  playInstrumentNote(
+    mode: InstrumentMode,
+    synthStyle: SynthStyle,
+    opts: {
+      frequency: number;
+      velocity?: number;
+      duration?: number;
+      volume?: number;
+      pan?: number;
+      stringId?: string;
+      damping?: number;
+    },
+  ): void {
+    if (mode === 'drums') {
+      const pads: DrumPadId[] = ['kick', 'snare', 'hihat-closed', 'tom', 'hihat-open', 'crash'];
+      const idx = Math.min(
+        pads.length - 1,
+        Math.max(0, Math.floor((Math.log(Math.max(20, opts.frequency) / 40) / Math.log(200)) * pads.length)),
+      );
+      this.playDrum(pads[idx], opts.velocity ?? 0.85);
+      return;
+    }
+    if (mode === 'synth') {
+      this.playSynthVoice({ ...opts, style: synthStyle });
+      return;
+    }
+    if (mode === 'piano') {
+      this.playHarmonicPluck(
+        {
+          id: opts.stringId ?? 'piano',
+          label: 'piano',
+          frequency: Math.min(20000, Math.max(20, opts.frequency * this.pitchFactor())),
+          lengthRatio: 0.7,
+          thickness: 2.5,
+          waveform: 'harmonic',
+          colorMode: 'spectrum',
+          customColor: '#ffbe0b',
+          glowIntensity: 1.2,
+          volume: opts.volume ?? 0.78,
+          pan: opts.pan ?? 0,
+          decay: opts.duration ?? 2.4,
+          damping: 0.42,
+          harmonics: 0.78,
+          sustain: false,
+          muted: false,
+          solo: false,
+        },
+        opts.velocity ?? 0.85,
+      );
+      return;
+    }
+    // 'strings' | 'guitar' -> Karplus-Strong AudioWorklet
+    this.playKarplusPluck(
+      {
+        id: opts.stringId ?? mode,
+        label: mode,
+        frequency: Math.min(20000, Math.max(20, opts.frequency * this.pitchFactor())),
+        lengthRatio: 0.7,
+        thickness: mode === 'guitar' ? 3 : 2.5,
+        waveform: 'karplus',
+        colorMode: 'spectrum',
+        customColor: '#00e5ff',
+        glowIntensity: 1.2,
+        volume: opts.volume ?? 0.76,
+        pan: opts.pan ?? 0,
+        decay: opts.duration ?? (mode === 'guitar' ? 3.2 : 3.8),
+        damping: opts.damping ?? (mode === 'guitar' ? 0.16 : 0.28),
+        harmonics: mode === 'guitar' ? 0.88 : 0.68,
+        sustain: false,
+        muted: false,
+        solo: false,
+      },
+      opts.velocity ?? 0.85,
+    );
+  }
+
+  muteString(stringId: string, amount = 0.85): void {
+    if (this.workletReady && this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'mute', stringId, amount });
+    }
+  }
+
+  bendString(stringId: string, semitones: number): void {
+    if (this.workletReady && this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'bend', stringId, semitones });
+    }
+  }
+
+  setAmbience(type: AmbienceType, volume = 0.14): void {
+    if (!this.ctx || !this.masterGain) return;
+    this.ambienceEngine.set(this.ctx, this.masterGain, type, volume);
+  }
+
+  stopAmbience(): void {
+    this.ambienceEngine.stop(this.ctx);
+  }
+
+  syncDrones(strings: StringConfig[]): void {
+    const input = this.getInputNode();
+    if (!this.ctx || !input) return;
+    this.droneManager.sync(this.ctx, input, strings, this.pitchFactor());
   }
 
   stopAllDrones(): void {
-    for (const voice of this.drones.values()) {
-      this.disposeDroneVoice(voice);
+    if (this.workletReady && this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'stopAll' });
     }
-    this.drones.clear();
+    this.droneManager.stopAll(this.ctx);
+  }
+
+  getRecordTapNode(): AudioNode | null {
+    return this.compressor;
+  }
+
+  getAudioContext(): AudioContext | null {
+    return this.ctx;
   }
 
   getFrequencyData(): Uint8Array<ArrayBuffer> {

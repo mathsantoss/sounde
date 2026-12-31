@@ -9,7 +9,7 @@ import {
   suggestedThicknessForFrequency,
   type WaveformType,
 } from '@sounde/shared';
-import { Copy, Play, Sparkles, Trash2, Wand2 } from 'lucide-react';
+import { Copy, Play, RotateCcw, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 
 const WAVEFORMS: Array<{ id: WaveformType; label: string }> = [
@@ -38,7 +38,10 @@ export function StringInspector() {
   const updateString = useStudioStore((s) => s.updateString);
   const duplicateString = useStudioStore((s) => s.duplicateString);
   const removeString = useStudioStore((s) => s.removeString);
+  const resetString = useStudioStore((s) => s.resetString);
   const pluckString = useStudioStore((s) => s.pluckString);
+  const physicsCoupling = useStudioStore((s) => s.master.physicsCoupling);
+  const updateMaster = useStudioStore((s) => s.updateMaster);
 
   const selected = strings.find((s) => s.id === selectedId) ?? strings[0];
   if (!selected) return null;
@@ -77,14 +80,24 @@ export function StringInspector() {
             <button
               onClick={() => duplicateString(selected.id)}
               title="Duplicar corda"
+              aria-label="Duplicar corda"
               className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/10 bg-white/5 text-slate-300 transition hover:bg-white/10"
             >
               <Copy className="h-3.5 w-3.5" />
             </button>
             <button
+              onClick={() => resetString(selected.id)}
+              title="Resetar esta corda para o padrão"
+              aria-label="Resetar esta corda"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/10 bg-white/5 text-slate-300 transition hover:border-amber-400/40 hover:bg-amber-400/15 hover:text-amber-200"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+            <button
               onClick={() => removeString(selected.id)}
               disabled={strings.length <= 1}
               title="Excluir corda"
+              aria-label="Excluir corda"
               className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/10 bg-white/5 text-slate-300 transition hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-35"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -180,9 +193,23 @@ export function StringInspector() {
 
         {/* Geometry */}
         <section className="space-y-2.5 border-t border-white/10 pt-3">
-          <h3 className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            Geometria & Neon
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Geometria & Neon
+            </h3>
+            <button
+              type="button"
+              onClick={() => updateMaster({ physicsCoupling: !physicsCoupling })}
+              title="Lei de Mersenne: alterar tamanho ou espessura muda a frequência do som automaticamente"
+              className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10px] font-medium transition ${
+                physicsCoupling
+                  ? 'border-emerald-400/50 bg-emerald-400/18 text-emerald-200'
+                  : 'border-white/10 bg-white/5 text-slate-400 hover:bg-white/10'
+              }`}
+            >
+              {physicsCoupling ? 'Física → Som: ON' : 'Física → Som: OFF'}
+            </button>
+          </div>
           <SliderRow
             label="Tamanho da Corda"
             value={`${Math.round(selected.lengthRatio * 100)}%`}

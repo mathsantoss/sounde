@@ -137,14 +137,49 @@ const SCALE_INTERVALS: Record<string, number[]> = {
   chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
   major: [0, 2, 4, 5, 7, 9, 11],
   minor: [0, 2, 3, 5, 7, 8, 10],
+  harmonicMinor: [0, 2, 3, 5, 7, 8, 11],
+  dorian: [0, 2, 3, 5, 7, 9, 10],
+  lydian: [0, 2, 4, 6, 7, 9, 11],
   pentatonic: [0, 3, 5, 7, 10],
+  // Hirajoshi: C, D, Eb, G, Ab (0, 2, 3, 7, 8)
+  hirajoshi: [0, 2, 3, 7, 8],
 };
 
+export type ScaleMode =
+  | 'free'
+  | 'chromatic'
+  | 'pentatonic'
+  | 'hirajoshi'
+  | 'major'
+  | 'minor'
+  | 'harmonicMinor'
+  | 'dorian'
+  | 'lydian'
+  | 'harmonic';
+
+/** Precomputes a fixed table of frequencies (default 24 notes) in the chosen scale. */
+export function buildScaleTable(
+  mode: ScaleMode,
+  rootMidi = 36, // C2
+  count = 24,
+): number[] {
+  if (mode === 'harmonic') {
+    const fundamental = midiToFrequency(rootMidi);
+    return Array.from({ length: count }, (_, i) => clampFrequency(fundamental * (i + 1)));
+  }
+  const intervals =
+    mode === 'free' ? SCALE_INTERVALS.hirajoshi : (SCALE_INTERVALS[mode] ?? SCALE_INTERVALS.chromatic);
+  const table: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const octave = Math.floor(i / intervals.length);
+    const step = intervals[i % intervals.length];
+    table.push(clampFrequency(midiToFrequency(rootMidi + octave * 12 + step)));
+  }
+  return table;
+}
+
 /** Snaps a frequency to the selected tuning mode (free, scale, or harmonic series of 55Hz). */
-export function snapFrequencyToScale(
-  freq: number,
-  mode: 'free' | 'chromatic' | 'pentatonic' | 'major' | 'minor' | 'harmonic',
-): number {
+export function snapFrequencyToScale(freq: number, mode: ScaleMode): number {
   const clamped = clampFrequency(freq);
   if (mode === 'free') return clamped;
   if (mode === 'harmonic') {
