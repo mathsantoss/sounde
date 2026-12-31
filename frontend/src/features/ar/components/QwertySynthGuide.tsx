@@ -1,4 +1,5 @@
 import { ROMAN_DEGREES, type ChordStyle, type ScaleQuality } from '@sounde/ar-engine';
+import { DEGREE_HEX } from '@/features/ar/renderers/depthWaveform';
 import { cn } from '@/lib/utils';
 
 export interface QwertySynthGuideProps {
@@ -6,6 +7,8 @@ export interface QwertySynthGuideProps {
   quality: ScaleQuality;
   chordStyle: ChordStyle;
   shiftDown: boolean;
+  holdLatch?: boolean;
+  onToggleHold?: () => void;
   onPressDegree: (deg: number) => void;
   onReleaseDegree: () => void;
   onSetQuality: (q: ScaleQuality) => void;
@@ -25,6 +28,8 @@ export function QwertySynthGuide({
   quality,
   chordStyle,
   shiftDown,
+  holdLatch = false,
+  onToggleHold,
   onPressDegree,
   onReleaseDegree,
   onSetQuality,
@@ -43,19 +48,36 @@ export function QwertySynthGuide({
             <kbd className="rounded bg-white/10 px-1 font-mono-tech">←→</kbd> filtro
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onStop}
-          className="cursor-pointer rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 font-mono-tech text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25"
-        >
-          SPACE · Parar
-        </button>
+        <div className="flex items-center gap-1.5">
+          {onToggleHold ? (
+            <button
+              type="button"
+              onClick={onToggleHold}
+              className={cn(
+                'cursor-pointer rounded-lg border px-2.5 py-1.5 font-mono-tech text-[11px] font-semibold transition-colors',
+                holdLatch
+                  ? 'border-cyan-400/60 bg-cyan-500/25 text-cyan-100'
+                  : 'border-white/15 bg-white/[0.04] text-slate-300 hover:bg-white/10',
+              )}
+            >
+              HOLD {holdLatch ? 'ON' : 'OFF'}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onStop}
+            className="cursor-pointer rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 font-mono-tech text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25"
+          >
+            SPACE · Parar
+          </button>
+        </div>
       </div>
 
       {/* Degree keys 1-7 + Chord style keys 8/9/0/- */}
       <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
         {ROMAN_DEGREES.map((roman, idx) => {
           const isActive = activeDegree === idx;
+          const color = DEGREE_HEX[idx] ?? '#00e5ff';
           return (
             <button
               key={roman}
@@ -63,14 +85,25 @@ export function QwertySynthGuide({
               onPointerDown={() => onPressDegree(idx)}
               onPointerUp={onReleaseDegree}
               onPointerLeave={onReleaseDegree}
+              style={
+                isActive
+                  ? {
+                      borderColor: color,
+                      backgroundColor: `${color}30`,
+                      boxShadow: `0 0 22px ${color}66`,
+                    }
+                  : { borderColor: `${color}33` }
+              }
               className={cn(
                 'flex min-h-[64px] cursor-pointer flex-col items-center justify-center rounded-xl border transition-[background-color,border-color,transform] duration-75 active:scale-95',
                 isActive
-                  ? 'border-cyan-300 bg-cyan-400/25 text-white shadow-[0_0_20px_rgba(0,229,255,0.4)]'
-                  : 'border-white/12 bg-white/[0.04] text-slate-200 hover:border-white/25 hover:bg-white/[0.08]',
+                  ? 'text-white'
+                  : 'bg-white/[0.04] text-slate-200 hover:bg-white/[0.08]',
               )}
             >
-              <span className="font-mono-tech text-xs text-cyan-300">{idx + 1}</span>
+              <span className="font-mono-tech text-xs" style={{ color }}>
+                {idx + 1}
+              </span>
               <span className="font-display text-base font-bold">{roman}</span>
             </button>
           );

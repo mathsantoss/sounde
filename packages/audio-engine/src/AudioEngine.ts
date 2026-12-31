@@ -3,6 +3,7 @@ import { AmbienceEngine, type AmbienceType } from './ambienceEngine.js';
 import { DroneManager } from './droneManager.js';
 import { DrumEngine } from './drumEngine.js';
 import { KarplusFallbackCache } from './karplusFallback.js';
+import { SustainedChordSynth, type SustainedChordOptions } from './sustainedChordSynth.js';
 
 export type { AmbienceType };
 
@@ -53,6 +54,7 @@ export class AudioEngine {
   private readonly droneManager = new DroneManager();
   private readonly drumEngine = new DrumEngine();
   private readonly karplusFallback = new KarplusFallbackCache();
+  private readonly sustainedSynth = new SustainedChordSynth();
 
   private workletNode: AudioWorkletNode | null = null;
   private workletLoading = false;
@@ -729,6 +731,27 @@ export class AudioEngine {
       this.workletNode.port.postMessage({ type: 'stopAll' });
     }
     this.droneManager.stopAll(this.ctx);
+    this.sustainedSynth.releaseAll(this.ctx, 0.14);
+  }
+
+  setSustainedChord(opts: SustainedChordOptions): void {
+    const input = this.getInputNode();
+    if (!this.ctx || !input) return;
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    this.sustainedSynth.setChord(this.ctx, input, {
+      ...opts,
+      frequencies: opts.frequencies.map((f) => f * this.pitchFactor()),
+      bassFrequency: opts.bassFrequency ? opts.bassFrequency * this.pitchFactor() : null,
+    });
+  }
+
+  modulateSustainedChord(volume: number, filterCutoff: number): void {
+    if (!this.ctx) return;
+    this.sustainedSynth.modulate(this.ctx, volume, filterCutoff);
+  }
+
+  releaseSustainedChord(releaseSec = 0.42): void {
+    this.sustainedSynth.releaseAll(this.ctx, releaseSec);
   }
 
   getRecordTapNode(): AudioNode | null {
