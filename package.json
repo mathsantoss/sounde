@@ -1,18 +1,19 @@
 {
   "name": "sounde-studio",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "workspaces": [
     "packages/*",
-    "apps/*"
+    "backend",
+    "frontend"
   ],
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "dev:web": "npm run dev --workspace=@sounde/web",
-    "dev:api": "npm run dev --workspace=@sounde/api",
-    "build": "npm run build --workspace=@sounde/shared && npm run build --workspace=@sounde/api && npm run build --workspace=@sounde/web",
-    "typecheck": "npm run typecheck --workspace=@sounde/shared && npm run typecheck --workspace=@sounde/api && npm run typecheck --workspace=@sounde/web",
-    "test": "npm run test --workspace=@sounde/shared && npm run test --workspace=@sounde/web && npm run test --workspace=@sounde/api"
+    "dev:frontend": "npm run dev --workspace=@sounde/frontend",
+    "dev:backend": "npm run dev --workspace=@sounde/backend",
+    "build": "npm run build --workspace=@sounde/shared && npm run build --workspace=@sounde/audio-engine && npm run build --workspace=@sounde/ar-engine && npm run build --workspace=@sounde/backend && npm run build --workspace=@sounde/frontend",
+    "typecheck": "npm run typecheck --workspace=@sounde/shared && npm run typecheck --workspace=@sounde/audio-engine && npm run typecheck --workspace=@sounde/ar-engine && npm run typecheck --workspace=@sounde/backend && npm run typecheck --workspace=@sounde/frontend",
+    "test": "npm run test --workspace=@sounde/shared && npm run test --workspace=@sounde/ar-engine && npm run test --workspace=@sounde/backend && npm run test --workspace=@sounde/frontend"
   }
 }

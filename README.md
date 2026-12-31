@@ -1,48 +1,47 @@
-# Sounde — Neon Spectrum String Studio
+# Sounde — Neon Spectrum String Studio (v2)
 
-Aplicação web modular em **React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Zustand** com backend **Hono + TypeScript + Zod**, projetada para criar, personalizar e tocar cordas com efeitos neon ao longo de todo o espectro audível (**20 Hz – 20 kHz**).
+Estúdio musical interativo em **monorepo desacoplado por motores**, com interface **mobile-first** em React 19 + Tailwind v4 + shadcn/ui, API **Hono** e motores independentes de **Áudio** e **Realidade Aumentada (AR)**.
 
-## Arquitetura Modular (Monorepo)
+## Estrutura
 
 ```text
 sounde/
 ├── packages/
-│   └── shared/          # Contratos Zod, tipos, matemática do espectro e presets nativos
-├── apps/
-│   ├── api/             # Backend Hono + TypeScript (routes -> services -> repositories)
-│   └── web/             # Frontend React 19 + Tailwind v4 + Web Audio + Canvas 2D
-│       └── src/
-│           ├── modules/
-│           │   ├── audio/     # AudioEngine (Karplus-Strong, harmônica, drones, reverb, delay, FFT)
-│           │   ├── physics/   # StringPhysics (ondas estacionárias amortecidas e partículas)
-│           │   ├── renderer/  # NeonStringRenderer (Canvas HiDPI, bloom neon, FFT e osciloscópio)
-│           │   ├── events/    # StudioEventBus desacoplado da árvore React
-│           │   └── api/       # Cliente HTTP tipado com fallback automático para localStorage
-│           ├── store/         # Zustand store (estado isolado do loop 60fps)
-│           └── components/    # UI modular (TopBar, StringListPanel, StringStage, StringInspector, MasterRack, PresetsModal)
+│   ├── shared/          # @sounde/shared — Contratos Zod, espectro, escalas, acordes e presets
+│   ├── audio-engine/    # @sounde/audio-engine — Web Audio, Karplus-Strong, drones, bateria e WAV
+│   └── ar-engine/       # @sounde/ar-engine — MediaPipe, filtros e modos Cordas/Acordes/Bateria
+├── backend/             # @sounde/backend — API Hono + Zod + persistência atômica
+├── frontend/            # @sounde/frontend — React 19 + Vite 6 + shadcn/ui + React Router
+└── docs/                # Documentação técnica completa
 ```
 
-## Recursos Principais
+## Rotas Principais
 
-- **Cordas neon interativas**: clique ou arraste (strum) diretamente sobre as cordas para tocá-las.
-- **Todo o espectro audível (20 Hz – 20 kHz)**: escala logarítmica, identificação automática de nota/oitava/cents e banda espectral (Sub-Bass até Brilliance).
-- **Tamanho, espessura e brilho ajustáveis**: varie o comprimento visual de cada corda, espessura, intensidade de glow neon e cor automática do espectro ou personalizada.
-- **Síntese em tempo real (Web Audio API)**:
-  - Algoritmo físico **Karplus-Strong** (corda dedilhada real)
-  - Síntese **Harmônica** aditiva (sobretons individuais)
-  - Formas de onda clássicas (`sine`, `triangle`, `sawtooth`, `square`)
-  - Modo **Sustain/Drone**, **Solo**, **Mute**, **Reverb** convolucional, **Delay** estéreo e **Filtro Low-Pass**.
-- **Backend Hono + Persistência**: salve, carregue e exclua cenas personalizadas em `/api/scenes` (com fallback transparente para `localStorage` caso a API esteja offline), além de exportação/importação JSON e endpoint `/api/spectrum/harmonics`.
+- `/` — **Palco de Cordas Neon** (20 Hz – 20 kHz)
+- `/instrumentos` — **Violão, Guitarra & Baixo** (braço interativo + acordes + amplificador)
+- `/cenas` — **Biblioteca de Cenas** (salvar, carregar, importar e exportar JSON)
+- `/ar` — **Hub AR**
+- `/ar/cordas` — **Cordas AR** (pinça 2 mãos cria cordas; menus virtuais mão esquerda/direita)
+- `/ar/acordes` — **Acordes AR** (gestos sem criar cordas; menus virtuais mão esquerda/direita)
+- `/ar/bateria` — **Bateria AR** (baquetas neon e pads flutuantes; menus virtuais mão esquerda/direita)
+
+## Documentação
+
+- [Arquitetura e Fronteiras de Pacotes](docs/ARCHITECTURE.md)
+- [Referência da API Hono](docs/API.md)
+- [Motor AR e Menus por Mão](docs/AR_ENGINE.md)
+- [Motor de Áudio](docs/AUDIO_ENGINE.md)
+- [Guia de Desenvolvimento](docs/DEVELOPMENT.md)
 
 ## Como Executar
 
 ```bash
 npm install
 npm run build
-npm run dev       # Sobe Backend (3001) + Frontend (5173) juntos no mesmo terminal
+npm run dev
 ```
 
-## Testes & Verificação
+## Verificação
 
 ```bash
 npm run typecheck

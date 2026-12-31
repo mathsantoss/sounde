@@ -1,0 +1,504 @@
+import { frequencyToNeonHex, frequencyToNoteInfo } from '@sounde/shared';
+import type { FingerName, TrackingHandSnapshot } from '../HandTrackingController.js';
+
+export type GestureSynthMode = 'gesture' | 'theremin' | 'monopiano';
+export type ChordStyle = 'triad' | 'major1stInv' | '7th' | '9th' | 'power' | 'maj7' | 'dom7';
+export type ScaleQuality = 'major' | 'minor';
+export type ChordNotation = 'standard' | 'case';
+export type InputSource = 'camera' | 'keyboard';
+
+export interface HandFrameHand {
+  fingerCount: number;
+  extendedFingers: FingerName[];
+  tiltAngle: number;
+  positionY: number;
+  positionX: number;
+}
+
+/** Unified frame payload produced by BOTH CameraSource and KeyboardSource. */
+export interface HandFrame {
+  left: HandFrameHand | null;
+  right: HandFrameHand | null;
+  source: InputSource;
+}
+
+export interface GestureSynthState {
+  keyRootHz: number;
+  keyName: string;
+  quality: ScaleQuality;
+  chordStyle: ChordStyle;
+  octaveDown: boolean;
+  degreeIndex: number; // 0..6 (I..VII)
+  degreeLabel: string;
+  volume: number; // 0..1
+  filterCutoff: number; // 300..18000 Hz
+  arpeggiator: boolean;
+  autoBass: boolean;
+  rightTilt: number;
+  noteCount: number;
+}
+
+export interface ChordDisplayParts {
+  base: string;
+  ext: string;
+  roman: string;
+  full: string;
+}
+
+export interface GestureSynthFrameResult {
+  changed: boolean;
+  active: boolean;
+  muted: boolean;
+  mode: GestureSynthMode;
+  state: GestureSynthState;
+  frequencies: number[];
+  bassFrequency: number | null;
+  noteLabel: string;
+  chordParts: ChordDisplayParts;
+  subLabel: string;
+  color: string;
+  thereminFreq?: number;
+  thereminVol?: number;
+}
+
+export const KEY_ROOTS: Array<{ name: string; hz: number }> = [
+  { name: 'C', hz: 130.81 },
+  { name: 'D', hz: 146.83 },
+  { name: 'Eb', hz: 155.56 },
+  { name: 'E', hz: 164.81 },
+  { name: 'F', hz: 174.61 },
+  { name: 'G', hz: 196.0 },
+  { name: 'A', hz: 220.0 },
+  { name: 'Bb', hz: 233.08 },
+];
+
+export const ROMAN_DEGREES = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'] as const;
+const ROMAN_MINOR_DEGREES = ['i', 'ii°', 'III', 'iv', 'v', 'VI', 'VII'] as const;
+const KEY_NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'] as const;
+const KEY_SEMITONES = [0, 2, 3, 4, 5, 7, 9, 10] as const;
+
+const MAJOR_SCALE_INTERVALS = [0, 2, 4, 5, 7, 9, 11] as const;
+const MINOR_SCALE_INTERVALS = [0, 2, 3, 5, 7, 8, 10] as const;
+const NATURAL_MAJOR_QUALITIES: boolean[] = [true, false, false, true, true, false, false];
+
+const FINGER_TO_DEGREE: Record<number, number> = {
+  0: 0,
+  1: 0,
+  2: 1,
+  3: 2,
+  4: 3,
+  5: 4,
+};
+
+const HOLD_MS = 85;
+const PRESENCE_FRAMES = 3;
+
+export function chordNoteCount(style: ChordStyle): number {
+  switch (style) {
+    case '7th':
+    case 'maj7':
+    case 'dom7':
+      return 4;
+    case '9th':
+      return 5;
+    default:
+      return 3;
+  }
+}
+
+export function snapshotsToHandFrame(hands: TrackingHandSnapshot[]): HandFrame {
+  let left: HandFrameHand | null = null;
+  let right: HandFrameHand | null = null;
+  for (const h of hands) {
+    const mapped: HandFrameHand = {
+      fingerCount: h.fingerCount,
+      extendedFingers: h.extendedFingers,
+      tiltAngle: h.tiltAngle,
+      positionY: h.wristY,
+      positionX: h.indexTip.x,
+    };
+    if (h.handedness === 'Left' && !left) left = mapped;
+    else if (h.handedness === 'Right' && !right) right = mapped;
+    else if (!left) left = mapped;
+    else if (!right) right = mapped;
+  }
+  return { left, right, source: 'camera' };
+}
+
+/** Majority-vote presence smoother (avoids muting on single dropped detection frames). */
+export class HandPresenceSmoother {
+  private leftHist: boolean[] = [];
+  private rightHist: boolean[] = [];
+
+  smooth(frame: HandFrame): HandFrame {
+    if (frame.source !== 'camera') return frame;
+    this.leftHist.push(Boolean(frame.left));
+    this.rightHist.push(Boolean(frame.right));
+    if (this.leftHist.length > PRESENCE_FRAMES) this.leftHist.shift();
+    if (this.rightHist.length > PRESENCE_FRAMES) this.rightHist.shift();
+    const minVotes = Math.ceil(PRESENCE_FRAMES / 2);
+    const lOk = this.leftHist.filter(Boolean).length >= minVotes;
+    const rOk = this.rightHist.filter(Boolean).length >= minVotes;
+    return {
+      left: lOk ? frame.left : null,
+      right: rOk ? frame.right : null,
+      source: 'camera',
+    };
+  }
+
+  reset(): void {
+    this.leftHist = [];
+    this.rightHist = [];
+  }
+}
+
+/**
+ * Pure, React-free Gesture Synth engine matching `gesture-synth-weld`:
+ * - Left hand: 1–5 = I–V, 🤘 (index+pinky) = VI, 🤟 (index+pinky+thumb) = VII, fist = mute, tilt = maj/min
+ * - Right hand: 1 = Triad, 2 = 1st Inv, 3 = 7th, 4+ = 9th, thumb = 8vb, Y = volume, tilt = filter sweep
+ * - Unified `HandFrame` input for BOTH camera and keyboard!
+ */
+export class GestureSynthEngine {
+  private mode: GestureSynthMode = 'gesture';
+  private keyIndex = 0; // C
+  private quality: ScaleQuality = 'major';
+  private chordStyle: ChordStyle = 'triad';
+  private useLeftTiltForQuality = false;
+  private arpeggiator = false;
+  private autoBass = true;
+  private notation: ChordNotation = 'standard';
+
+  private lastKey = '';
+  private pinkyMemory = 0;
+  private pendingDeg = 0;
+  private pendingSince = 0;
+  private committedDeg = 0;
+  private rightCountHistory: number[] = [];
+  private presence = new HandPresenceSmoother();
+
+  setMode(mode: GestureSynthMode): void {
+    this.mode = mode;
+    this.lastKey = '';
+  }
+
+  setKeyIndex(idx: number): void {
+    this.keyIndex = ((idx % KEY_ROOTS.length) + KEY_ROOTS.length) % KEY_ROOTS.length;
+    this.lastKey = '';
+  }
+
+  setQuality(q: ScaleQuality): void {
+    this.quality = q;
+    this.lastKey = '';
+  }
+
+  setUseLeftTiltForQuality(enabled: boolean): void {
+    this.useLeftTiltForQuality = enabled;
+  }
+
+  setChordStyle(style: ChordStyle): void {
+    this.chordStyle = style;
+    this.lastKey = '';
+  }
+
+  setArpeggiator(enabled: boolean): void {
+    this.arpeggiator = enabled;
+  }
+
+  setAutoBass(enabled: boolean): void {
+    this.autoBass = enabled;
+  }
+
+  setNotation(notation: ChordNotation): void {
+    this.notation = notation;
+  }
+
+  getChordParts(
+    degreeIndex: number,
+    quality: ScaleQuality,
+    style: ChordStyle,
+  ): ChordDisplayParts {
+    const safeDeg = Math.min(6, Math.max(0, degreeIndex));
+    const scale = quality === 'minor' ? MINOR_SCALE_INTERVALS : MAJOR_SCALE_INTERVALS;
+    const keyOffset = KEY_SEMITONES[this.keyIndex];
+    const rootMidiClass = (keyOffset + scale[safeDeg]) % 12;
+    const rootName = KEY_NOTE_NAMES[rootMidiClass];
+    const isMajor = quality === 'minor' ? [2, 5, 6].includes(safeDeg) : NATURAL_MAJOR_QUALITIES[safeDeg];
+    const roman = quality === 'minor' ? ROMAN_MINOR_DEGREES[safeDeg] : ROMAN_DEGREES[safeDeg];
+
+    let base: string;
+    if (this.notation === 'case') {
+      base = isMajor ? rootName : rootName.toLowerCase();
+    } else {
+      base = isMajor ? rootName : `${rootName}m`;
+    }
+
+    let ext = '';
+    if (style === 'major1stInv') {
+      const third = isMajor ? 4 : 3;
+      ext = `/${KEY_NOTE_NAMES[(rootMidiClass + third) % 12]}`;
+    } else if (style === '7th') {
+      ext = isMajor ? 'maj7' : '7';
+    } else if (style === '9th') {
+      ext = isMajor ? 'maj9' : '9';
+    } else if (style === 'maj7') {
+      ext = 'maj7';
+    } else if (style === 'dom7') {
+      ext = '7';
+    }
+
+    return { base, ext, roman, full: `${base}${ext}` };
+  }
+
+  buildChordForDegree(
+    degreeIndex: number,
+    opts?: { quality?: ScaleQuality; chordStyle?: ChordStyle; octaveDown?: boolean },
+  ): {
+    frequencies: number[];
+    bassFrequency: number | null;
+    rootHz: number;
+    parts: ChordDisplayParts;
+    color: string;
+  } {
+    const key = KEY_ROOTS[this.keyIndex];
+    const quality = opts?.quality ?? this.quality;
+    const style = opts?.chordStyle ?? this.chordStyle;
+    const octaveDown = opts?.octaveDown ?? false;
+    const scale = quality === 'minor' ? MINOR_SCALE_INTERVALS : MAJOR_SCALE_INTERVALS;
+    const safeDeg = Math.min(6, Math.max(0, degreeIndex));
+    const isMajor = quality === 'minor' ? [2, 5, 6].includes(safeDeg) : NATURAL_MAJOR_QUALITIES[safeDeg];
+
+    const rootHz = key.hz * Math.pow(2, (scale[safeDeg] + (octaveDown ? -12 : 0)) / 12);
+    let intervals: number[];
+    switch (style) {
+      case 'major1stInv':
+        intervals = isMajor ? [4, 7, 12] : [3, 7, 12];
+        break;
+      case '7th':
+        intervals = isMajor ? [0, 4, 7, 11] : [0, 3, 7, 10];
+        break;
+      case '9th':
+        intervals = isMajor ? [0, 4, 7, 11, 14] : [0, 3, 7, 10, 14];
+        break;
+      case 'power':
+        intervals = [0, 7, 12];
+        break;
+      case 'maj7':
+        intervals = [0, 4, 7, 11];
+        break;
+      case 'dom7':
+        intervals = [0, 4, 7, 10];
+        break;
+      case 'triad':
+      default:
+        intervals = isMajor ? [0, 4, 7] : [0, 3, 7];
+        break;
+    }
+
+    const frequencies = intervals.map((semi) => rootHz * Math.pow(2, semi / 12));
+    const bassFrequency = this.autoBass ? rootHz * 0.5 : null;
+    const parts = this.getChordParts(safeDeg, quality, style);
+    return {
+      frequencies,
+      bassFrequency,
+      rootHz,
+      parts,
+      color: frequencyToNeonHex(rootHz),
+    };
+  }
+
+  processHands(hands: TrackingHandSnapshot[], nowMs = performance.now()): GestureSynthFrameResult {
+    return this.processFrame(snapshotsToHandFrame(hands), nowMs);
+  }
+
+  processFrame(rawFrame: HandFrame, nowMs = performance.now()): GestureSynthFrameResult {
+    const frame = this.presence.smooth(rawFrame);
+    const key = KEY_ROOTS[this.keyIndex];
+    const emptyParts: ChordDisplayParts = { base: '—', ext: '', roman: '', full: '—' };
+    const baseState: GestureSynthState = {
+      keyRootHz: key.hz,
+      keyName: key.name,
+      quality: this.quality,
+      chordStyle: this.chordStyle,
+      octaveDown: false,
+      degreeIndex: this.committedDeg,
+      degreeLabel: ROMAN_DEGREES[this.committedDeg],
+      volume: 0,
+      filterCutoff: 4200,
+      arpeggiator: this.arpeggiator,
+      autoBass: this.autoBass,
+      rightTilt: 0,
+      noteCount: chordNoteCount(this.chordStyle),
+    };
+
+    const { left, right } = frame;
+    if (!left && !right) {
+      this.lastKey = '';
+      return {
+        changed: false,
+        active: false,
+        muted: false,
+        mode: this.mode,
+        state: baseState,
+        frequencies: [],
+        bassFrequency: null,
+        noteLabel: 'Levante as mãos',
+        chordParts: emptyParts,
+        subLabel: this.mode,
+        color: '#64748b',
+      };
+    }
+
+    if (this.mode === 'theremin' && left && right) {
+      const freq = 110 * Math.pow(8, 1 - Math.min(1, Math.max(0, right.positionY)));
+      const vol = Math.min(1, Math.max(0.05, 1.1 - left.positionY));
+      const cutoff = Math.round(400 + Math.min(1, Math.max(0, 1 - right.positionX)) * 14000);
+      const note = frequencyToNoteInfo(freq);
+      return {
+        changed: true,
+        active: true,
+        muted: false,
+        mode: 'theremin',
+        state: { ...baseState, volume: vol, filterCutoff: cutoff, rightTilt: right.tiltAngle, noteCount: 1 },
+        frequencies: [freq],
+        bassFrequency: this.autoBass ? freq * 0.5 : null,
+        noteLabel: note.label,
+        chordParts: { base: note.label, ext: '', roman: '', full: note.label },
+        subLabel: `${Math.round(freq)} Hz · vol ${Math.round(vol * 100)}%`,
+        color: frequencyToNeonHex(freq),
+        thereminFreq: freq,
+        thereminVol: vol,
+      };
+    }
+
+    // Left hand degree + VI (🤘) / VII (🤟) matching gesture-synth-weld
+    if (left) {
+      if (frame.source === 'camera') {
+        if (left.extendedFingers.includes('pinky')) this.pinkyMemory = 60;
+        else if (this.pinkyMemory > 0) this.pinkyMemory--;
+      } else {
+        this.pinkyMemory = 0;
+      }
+      const pinky = frame.source === 'camera' ? this.pinkyMemory > 0 : left.extendedFingers.includes('pinky');
+      const thumb = left.extendedFingers.includes('thumb');
+      const index = left.extendedFingers.includes('index');
+      const middle = left.extendedFingers.includes('middle');
+      const ring = left.extendedFingers.includes('ring');
+
+      let rawDeg: number;
+      if (index && pinky && !middle && !ring && thumb) rawDeg = 6; // 🤟 VII
+      else if (index && pinky && !middle && !ring && !thumb) rawDeg = 5; // 🤘 VI
+      else rawDeg = FINGER_TO_DEGREE[left.fingerCount] ?? 0;
+
+      if (frame.source === 'keyboard') {
+        this.committedDeg = rawDeg;
+      } else {
+        if (rawDeg !== this.pendingDeg) {
+          this.pendingDeg = rawDeg;
+          this.pendingSince = nowMs;
+        }
+        if (nowMs - this.pendingSince >= HOLD_MS) {
+          this.committedDeg = this.pendingDeg;
+        }
+      }
+    }
+
+    const leftFist = left ? left.fingerCount === 0 : true;
+    const activeQuality: ScaleQuality =
+      left && this.useLeftTiltForQuality ? (left.tiltAngle >= 0 ? 'major' : 'minor') : this.quality;
+
+    // Right hand expression (majority vote 3/5 frames on camera)
+    let style: ChordStyle = this.chordStyle;
+    let volume = 0;
+    let rightTilt = 0;
+    const octaveDown = Boolean(right?.extendedFingers.includes('thumb'));
+
+    if (right) {
+      let stableCount = right.fingerCount;
+      if (frame.source === 'camera') {
+        this.rightCountHistory.push(right.fingerCount);
+        if (this.rightCountHistory.length > 5) this.rightCountHistory.shift();
+        const counts = new Map<number, number>();
+        this.rightCountHistory.forEach((c) => counts.set(c, (counts.get(c) ?? 0) + 1));
+        counts.forEach((occ, cnt) => {
+          if (occ >= 3) stableCount = cnt;
+        });
+      }
+      volume = Math.max(0.02, Math.min(1.0, 1.1 - right.positionY));
+      rightTilt = right.tiltAngle;
+      if (this.mode === 'gesture' && frame.source === 'camera') {
+        if (stableCount === 1) style = 'triad';
+        else if (stableCount === 2) style = 'major1stInv';
+        else if (stableCount === 3) style = '7th';
+        else if (stableCount >= 4) style = '9th';
+      }
+    }
+
+    const filterCutoff = Math.round(
+      Math.min(18000, Math.max(300, 4200 + rightTilt * 3600)),
+    );
+    const built = this.buildChordForDegree(this.committedDeg, {
+      quality: activeQuality,
+      chordStyle: style,
+      octaveDown,
+    });
+
+    const isPlaying = Boolean(left && right && !leftFist);
+    if (!isPlaying) {
+      this.lastKey = '';
+      return {
+        changed: false,
+        active: false,
+        muted: Boolean(left && leftFist),
+        mode: this.mode,
+        state: {
+          ...baseState,
+          quality: activeQuality,
+          chordStyle: style,
+          octaveDown,
+          degreeIndex: this.committedDeg,
+          degreeLabel: built.parts.roman,
+          volume: 0,
+          filterCutoff,
+          rightTilt,
+          noteCount: chordNoteCount(style),
+        },
+        frequencies: [],
+        bassFrequency: null,
+        noteLabel: left && leftFist ? 'Mudo (punho)' : 'Mostre as 2 mãos',
+        chordParts: built.parts,
+        subLabel: `${key.name} ${activeQuality === 'minor' ? 'menor' : 'maior'}`,
+        color: '#64748b',
+      };
+    }
+
+    const triggerKey = `${this.mode}-${this.committedDeg}-${activeQuality}-${style}-${octaveDown}`;
+    const changed = triggerKey !== this.lastKey;
+    this.lastKey = triggerKey;
+
+    const finalFreqs = this.mode === 'monopiano' ? [built.rootHz] : built.frequencies;
+    return {
+      changed,
+      active: true,
+      muted: false,
+      mode: this.mode,
+      state: {
+        ...baseState,
+        quality: activeQuality,
+        chordStyle: style,
+        octaveDown,
+        degreeIndex: this.committedDeg,
+        degreeLabel: built.parts.roman,
+        volume,
+        filterCutoff,
+        rightTilt,
+        noteCount: this.mode === 'monopiano' ? 1 : chordNoteCount(style),
+      },
+      frequencies: finalFreqs,
+      bassFrequency: this.mode === 'monopiano' ? null : built.bassFrequency,
+      noteLabel: built.parts.full,
+      chordParts: built.parts,
+      subLabel: `${key.name} · ${built.parts.roman}${octaveDown ? ' · 8vb' : ''}${this.arpeggiator ? ' · ARP' : ''}`,
+      color: built.color,
+    };
+  }
+}

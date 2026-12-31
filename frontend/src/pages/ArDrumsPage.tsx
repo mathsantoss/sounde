@@ -1,0 +1,210 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArDrumsEngine, computeObjectCoverTransform } from '@sounde/ar-engine';
+import { sharedAudioEngine } from '@sounde/audio-engine';
+import { ArPageShell } from '@/features/ar/components/ArPageShell';
+import { DualHandVirtualMenu } from '@/features/ar/components/DualHandVirtualMenu';
+import { useHandTracking } from '@/features/ar/hooks/useHandTracking';
+import {
+  drawArOscilloscope,
+  drawDrumPadsAndSticks,
+  drawHandSkeletonAndCursor,
+  drawHorizontalVuMeter,
+  drawNoteFlash,
+} from '@/features/ar/renderers/arCanvasHelpers';
+import { useStudioStore } from '@/store/useStudioStore';
+
+export function ArDrumsPage() {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef(new ArDrumsEngine());
+  const flashRef = useRef<{ label: string; sub: string; color: string; life: number } | null>(null);
+
+  const [stickLength, setStickLength] = useState(0.55);
+  const [kickMuted, setKickMuted] = useState(false);
+  const [snareMuted, setSnareMuted] = useState(false);
+  const [hihatMuted, setHihatMuted] = useState(false);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+
+  const stickLengthRef = useRef(stickLength);
+  const showSkeletonRef = useRef(showSkeleton);
+  stickLengthRef.current = stickLength;
+  showSkeletonRef.current = showSkeleton;
+
+  const master = useStudioStore((s) => s.master);
+  const updateMaster = useStudioStore((s) => s.updateMaster);
+
+  const { handsRef, status } = useHandTracking({
+    videoRef,
+    onHands: (hands, timestampMs) => {
+      const hits = engineRef.current.processHands(hands, timestampMs);
+      for (const hit of hits) {
+        sharedAudioEngine.playDrum(hit.padId, hit.velocity);
+        flashRef.current = {
+          label: hit.shortLabel,
+          sub: `Bateria · vel ${Math.round(hit.velocity * 100)}%`,
+          color: hit.color,
+          life: 1,
+        };
+      }
+    },
+  });
+
+  useEffect(() => {
+    engineRef.current.setStickExtension(stickLength);
+  }, [stickLength]);
+
+  useEffect(() => {
+    sharedAudioEngine.unlockSync(useStudioStore.getState().master);
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const draw = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      engineRef.current.stepDecay(dt);
+
+      const canvas = canvasRef.current;
+      const video = videoRef.current;
+      if (canvas) {
+        const rect = canvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(100, rect.width);
+        const h = Math.max(100, rect.height);
+        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+          canvas.width = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+        }
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, w, h);
+          const tf = computeObjectCoverTransform(
+            video?.videoWidth || 640,
+            video?.videoHeight || 480,
+            w,
+            h,
+          );
+          drawDrumPadsAndSticks(ctx, engineRef.current, handsRef.current, tf, stickLengthRef.current);
+          drawHandSkeletonAndCursor(ctx, handsRef.current, tf, showSkeletonRef.current);
+          drawHorizontalVuMeter(ctx, w, sharedAudioEngine.getFrequencyData());
+          drawArOscilloscope(ctx, w, h, sharedAudioEngine.getTimeDomainData());
+          if (flashRef.current) {
+            flashRef.current.life -= dt * 0.9;
+            if (flashRef.current.life <= 0) flashRef.current = null;
+            else drawNoteFlash(ctx, w, h, flashRef.current);
+          }
+        }
+      }
+      rafId = requestAnimationFrame(draw);
+    };
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [handsRef]);
+
+  return (
+    <ArPageShell
+      title="Bateria AR"
+      activeMode="bateria"
+      delegate={status.delegate}
+      phase={status.phase}
+      error={status.error}
+    >
+      <video ref={videoRef} playsInline muted className="h-full w-full -scale-x-100 object-cover" />
+      <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+
+      <DualHandVirtualMenu
+        leftTitle="Mão Esq. (Pads)"
+        rightTitle="Mão Dir. (Baqueta)"
+        leftItems={[
+          {
+            id: 'kick',
+            label: 'Kick (Bumbo)',
+            value: kickMuted ? 'MUTE' : 'ON',
+            accent: '#ff1f6d',
+            active: !kickMuted,
+            onSelect: () => setKickMuted(engineRef.current.togglePadMute('kick')),
+          },
+          {
+            id: 'snare',
+            label: 'Snare (Caixa)',
+            value: snareMuted ? 'MUTE' : 'ON',
+            accent: '#00e5ff',
+            active: !snareMuted,
+            onSelect: () => setSnareMuted(engineRef.current.togglePadMute('snare')),
+          },
+          {
+            id: 'hihat',
+            label: 'Hi-Hat',
+            value: hihatMuted ? 'MUTE' : 'ON',
+            accent: '#ffbe0b',
+            active: !hihatMuted,
+            onSelect: () => {
+              const muted = engineRef.current.togglePadMute('hihat-closed');
+              engineRef.current.togglePadMute('hihat-open');
+              setHihatMuted(muted);
+            },
+          },
+          {
+            id: 'reset',
+            label: 'Reset Pads',
+            value: '↺',
+            accent: '#00f59b',
+            onSelect: () => engineRef.current.resetEnergy(),
+          },
+        ]}
+        rightItems={[
+          {
+            id: 'short',
+            label: 'Baqueta Curta',
+            value: '0.35',
+            accent: '#00e5ff',
+            active: stickLength === 0.35,
+            onSelect: () => setStickLength(0.35),
+          },
+          {
+            id: 'normal',
+            label: 'Normal',
+            value: '0.55',
+            accent: '#00f59b',
+            active: stickLength === 0.55,
+            onSelect: () => setStickLength(0.55),
+          },
+          {
+            id: 'long',
+            label: 'Longa',
+            value: '0.85',
+            accent: '#c84bff',
+            active: stickLength === 0.85,
+            onSelect: () => setStickLength(0.85),
+          },
+          {
+            id: 'skeleton',
+            label: 'Esqueleto',
+            value: showSkeleton ? 'ON' : 'OFF',
+            accent: '#4dff4d',
+            active: showSkeleton,
+            onSelect: () => setShowSkeleton((v) => !v),
+          },
+        ]}
+        footer={
+          <div className="flex flex-col gap-1">
+            <div className="flex justify-between text-[10px] text-slate-300">
+              <span>Volume</span>
+              <span className="font-mono-tech text-amber-300">{Math.round(master.volume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={master.volume}
+              style={{ '--slider-accent': '#00f59b' } as React.CSSProperties}
+              onChange={(e) => updateMaster({ volume: Number(e.target.value) })}
+              className="studio-slider"
+            />
+          </div>
+        }
+      />
+    </ArPageShell>
+  );
+}

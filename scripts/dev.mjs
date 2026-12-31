@@ -5,13 +5,13 @@ const services = [
     name: 'API',
     color: '\x1b[35m',
     command: 'npm',
-    args: ['run', 'dev', '--workspace=@sounde/api'],
+    args: ['run', 'dev', '--workspace=@sounde/backend'],
   },
   {
     name: 'WEB',
     color: '\x1b[36m',
     command: 'npm',
-    args: ['run', 'dev', '--workspace=@sounde/web'],
+    args: ['run', 'dev', '--workspace=@sounde/frontend'],
   },
 ];
 
