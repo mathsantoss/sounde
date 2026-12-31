@@ -25,6 +25,7 @@ import {
   getPinchMidpoint,
   isFist,
   isPeaceSign,
+  landmarkDistance,
 } from '../modules/tracking/pinchStateMachine';
 import { useStudioStore } from '../store/useStudioStore';
 
@@ -66,6 +67,30 @@ interface AirString {
   createdAtMs: number;
 }
 
+type ArInteractionMode = 'chords' | 'strings' | 'drums';
+
+function countExtendedFingers(landmarks: Array<{ x: number; y: number }>): number {
+  if (landmarks.length < 21) return 0;
+  const wrist = landmarks[0];
+  let count = 0;
+  // Index, middle, ring, pinky
+  const tips = [8, 12, 16, 20];
+  const pips = [6, 10, 14, 18];
+  for (let i = 0; i < tips.length; i++) {
+    if (landmarkDistance(landmarks[tips[i]], wrist) > landmarkDistance(landmarks[pips[i]], wrist) * 1.16) {
+      count++;
+    }
+  }
+  // Thumb extended away from index MCP
+  if (landmarkDistance(landmarks[4], landmarks[17]) > landmarkDistance(landmarks[3], landmarks[17]) * 1.12) {
+    count++;
+  }
+  return count;
+}
+
+const SCALE_DEGREE_FREQS = [220.0, 246.94, 277.18, 293.66, 329.63, 369.99, 415.3]; // A Major
+const SCALE_DEGREE_NAMES = ['A (I)', 'B (II)', 'C# (III)', 'D (IV)', 'E (V)', 'F# (VI)', 'G# (VII)'];
+
 export interface ArCameraModalProps {
   open: boolean;
   onClose: () => void;
@@ -97,8 +122,12 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
 
   const showSkeletonRef = useRef(true);
   const menuOpenRef = useRef(false);
+  const arModeRef = useRef<ArInteractionMode>('strings');
   const arSustainRef = useRef(false);
   const arThicknessRef = useRef(4);
+  const hoveredCardIdRef = useRef<string | null>(null);
+  const lastChordRef = useRef<string>('');
+  const volumeBarRectRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   const onStatusChangeRef = useRef(onStatusChange);
   onStatusChangeRef.current = onStatusChange;
 
@@ -119,6 +148,7 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
   const [error, setError] = useState<string | null>(null);
   const [showSkeleton, setShowSkeleton] = useState(true);
   const [showGuide, setShowGuide] = useState(true);
+  const [arMode, setArMode] = useState<ArInteractionMode>('strings');
   const [menuOpen, setMenuOpen] = useState(false);
   const [arSustain, setArSustain] = useState(false);
   const [arThickness, setArThickness] = useState(4);
@@ -139,6 +169,7 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
 
   useEffect(() => { showSkeletonRef.current = showSkeleton; }, [showSkeleton]);
   useEffect(() => { menuOpenRef.current = menuOpen; }, [menuOpen]);
+  useEffect(() => { arModeRef.current = arMode; }, [arMode]);
   useEffect(() => { arSustainRef.current = arSustain; }, [arSustain]);
   useEffect(() => { arThicknessRef.current = arThickness; }, [arThickness]);
 
@@ -306,15 +337,38 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
           pushLog(next ? 'menu AR aberto' : 'menu AR fechado');
         }
 
-        // Menu dwell hover selection (also clickable via mouse/touch)
+        // Menu dwell hover selection + draggable virtual volume bar (0% -> 100%)
         if (menuOpenRef.current && hands.length > 0) {
           const tip = { x: 1 - hands[0].indexTip.x, y: hands[0].indexTip.y };
+          const volBar = volumeBarRectRef.current;
+          if (
+            volBar &&
+            tip.x >= volBar.x - 0.02 &&
+            tip.x <= volBar.x + volBar.w + 0.02 &&
+            tip.y >= volBar.y - 0.04 &&
+            tip.y <= volBar.y + volBar.h + 0.04
+          ) {
+            const pct = Math.min(1, Math.max(0, (tip.x - volBar.x) / volBar.w));
+            useStudioStore.getState().updateMaster({ volume: Number(pct.toFixed(2)) });
+            hoveredCardIdRef.current = 'volume-bar';
+            activeOverlay = {
+              type: 'hover',
+              x: tip.x,
+              y: volBar.y + volBar.h * 0.5,
+              progress: pct,
+              label: `Volume ${Math.round(pct * 100)}%`,
+            };
+            gestureOverlayRef.current = activeOverlay;
+            return;
+          }
+
           const hitCard = menuCardRectsRef.current.find(
             (r) => tip.x >= r.x && tip.x <= r.x + r.w && tip.y >= r.y && tip.y <= r.y + r.h,
           );
+          hoveredCardIdRef.current = hitCard?.id ?? null;
           const hoverState = menuHoverTimerRef.current.update(Boolean(hitCard), hitCard?.id ?? 'none', now, 550);
           if (hitCard) {
-            activeOverlay = { type: 'hover', x: tip.x, y: tip.y, progress: hoverState.progress, label: hitCard.id };
+            activeOverlay = { type: 'hover', x: tip.x, y: tip.y, progress: hoverState.progress, label: 'Selecionar' };
           }
           if (hoverState.triggered && hitCard) {
             menuActionsRef.current[hitCard.id]?.();
@@ -323,11 +377,62 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
           gestureOverlayRef.current = activeOverlay;
           return;
         }
+        hoveredCardIdRef.current = null;
 
         gestureOverlayRef.current = activeOverlay;
 
+        // --- CHORD GESTURE MODE (Gesture Synth style — no need to create strings!) ---
+        if (arModeRef.current === 'chords') {
+          if (hands.length > 0) {
+            const left = hands[0];
+            const right = hands[1] ?? null;
+            const degIdx = Math.min(
+              SCALE_DEGREE_FREQS.length - 1,
+              Math.max(0, countExtendedFingers(left.landmarks) - 1),
+            );
+            const rCount = right ? countExtendedFingers(right.landmarks) : 1;
+            const voicing = rCount >= 4 ? 'Dom7' : rCount === 3 ? 'Maj7' : rCount === 2 ? 'Minor' : 'Major';
+            const octaveMult = right && right.wristY < 0.42 ? 2 : 1;
+            const chordKey = `${degIdx}-${voicing}-${octaveMult}`;
+
+            if (chordKey !== lastChordRef.current && countExtendedFingers(left.landmarks) >= 1) {
+              lastChordRef.current = chordKey;
+              const root = SCALE_DEGREE_FREQS[degIdx] * octaveMult;
+              const intervals =
+                voicing === 'Dom7'
+                  ? [0, 4, 7, 10]
+                  : voicing === 'Maj7'
+                    ? [0, 4, 7, 11]
+                    : voicing === 'Minor'
+                      ? [0, 3, 7]
+                      : [0, 4, 7];
+              const color = frequencyToNeonHex(root);
+              for (let i = 0; i < intervals.length; i++) {
+                const freq = root * Math.pow(2, intervals[i] / 12);
+                sharedAudioEngine.playInstrumentNote(st.instrumentMode === 'drums' ? 'synth' : st.instrumentMode, st.synthStyle, {
+                  stringId: `chord-${i}`,
+                  frequency: freq,
+                  velocity: 0.72,
+                  duration: arSustainRef.current ? 5.5 : 2.6,
+                  volume: st.master.volume * 0.8,
+                });
+              }
+              noteFlashRef.current = {
+                label: SCALE_DEGREE_NAMES[degIdx],
+                sub: `${voicing} · ${Math.round(root)} Hz`,
+                color,
+                life: 1.2,
+              };
+              pushLog(`acorde -> ${SCALE_DEGREE_NAMES[degIdx]} ${voicing}`);
+            }
+          } else {
+            lastChordRef.current = '';
+          }
+          return;
+        }
+
         // --- VIRTUAL DRUM MODE (baquetas neon!) ---
-        if (st.instrumentMode === 'drums') {
+        if (arModeRef.current === 'drums' || st.instrumentMode === 'drums') {
           for (let h = 0; h < hands.length; h++) {
             const hand = hands[h];
             // Drumstick tip extends slightly past index fingertip from wrist
@@ -490,7 +595,9 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
             x: tf.offsetX + nx * tf.drawW,
             y: tf.offsetY + ny * tf.drawH,
           });
-          const curMode = useStudioStore.getState().instrumentMode;
+          const curMode = arModeRef.current === 'drums' || useStudioStore.getState().instrumentMode === 'drums'
+            ? 'drums'
+            : arModeRef.current;
 
           if (curMode === 'drums') {
             // Draw floating circular neon drum pads
@@ -600,6 +707,26 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
             }
           }
 
+          // Always-visible virtual glowing cursor circle on index fingertip
+          for (let hi = 0; hi < handsRef.current.length; hi++) {
+            const hand = handsRef.current[hi];
+            const pt = mapLandmarkToView(hand.indexTip, tf, true);
+            const isHovering = Boolean(hoveredCardIdRef.current) && hi === 0;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, isHovering ? 18 : 13, 0, Math.PI * 2);
+            ctx.fillStyle = isHovering ? 'rgba(0, 245, 155, 0.28)' : 'rgba(0, 229, 255, 0.16)';
+            ctx.fill();
+            ctx.lineWidth = isHovering ? 2.8 : 2;
+            ctx.strokeStyle = isHovering ? '#00f59b' : hi === 0 ? '#00e5ff' : '#ff4df0';
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+            ctx.restore();
+          }
+
           // Top-right horizontal VU frequency meter (inspired by gesture-synth)
           drawHorizontalVuMeter(ctx, w, sharedAudioEngine.getFrequencyData());
 
@@ -664,17 +791,18 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
   useEffect(() => {
     if (!menuOpen) {
       menuCardRectsRef.current = [];
+      volumeBarRectRef.current = null;
       return;
     }
-    const cols = 3;
-    const cardW = 0.22;
+    const cols = 2;
+    const cardW = 0.26;
     const cardH = 0.13;
-    const gapX = 0.03;
+    const gapX = 0.04;
     const gapY = 0.035;
     const totalW = cols * cardW + (cols - 1) * gapX;
     const startX = (1 - totalW) / 2;
-    const startY = 0.15;
-    const ids = ['sustain', 'ambience', 'thickness', 'volDown', 'volUp', 'clear'];
+    const startY = 0.16;
+    const ids = ['sustain', 'ambience', 'thickness', 'clear'];
     menuCardRectsRef.current = ids.map((id, idx) => ({
       id,
       x: startX + (idx % cols) * (cardW + gapX),
@@ -682,6 +810,13 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
       w: cardW,
       h: cardH,
     }));
+    // Draggable horizontal volume progress bar below the cards
+    volumeBarRectRef.current = {
+      x: startX,
+      y: startY + 2 * (cardH + gapY) + 0.02,
+      w: totalW,
+      h: 0.08,
+    };
   }, [menuOpen]);
 
   if (!open) return null;
@@ -693,8 +828,6 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
     { id: 'sustain', label: 'Sustain', value: arSustain ? 'ON' : 'OFF', accent: '#00f59b', action: toggleSustain },
     { id: 'ambience', label: 'Fundo', value: ambLabel, accent: '#00e5ff', action: cycleAmbience },
     { id: 'thickness', label: 'Espessura', value: thickLabel, accent: '#b84dff', action: cycleThickness },
-    { id: 'volDown', label: 'Volume –', value: `${Math.round(masterVolume * 100)}%`, accent: '#ffbe0b', action: () => stepVolume(-0.15) },
-    { id: 'volUp', label: 'Volume +', value: `${Math.round(masterVolume * 100)}%`, accent: '#ffbe0b', action: () => stepVolume(0.15) },
     { id: 'clear', label: 'Apagar Tudo', value: `${stringCount} cordas`, accent: '#ff4d6d', action: clearAllStrings },
   ];
 
@@ -711,6 +844,32 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3.5 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <Camera className="h-4 w-4 text-fuchsia-300" />
+            <div className="flex rounded-md border border-white/10 bg-black/50 p-0.5 text-[10px]">
+              {(
+                [
+                  { id: 'chords', label: 'Acordes' },
+                  { id: 'strings', label: 'Cordas' },
+                  { id: 'drums', label: 'Bateria' },
+                ] as const
+              ).map((m) => (
+                <button
+                  type="button"
+                  key={m.id}
+                  onClick={() => {
+                    setArMode(m.id);
+                    if (m.id === 'drums') setInstrumentMode('drums');
+                    else if (instrumentMode === 'drums') setInstrumentMode('strings');
+                  }}
+                  className={`cursor-pointer rounded px-2 py-1 font-semibold transition ${
+                    arMode === m.id
+                      ? 'bg-cyan-400/20 text-cyan-200'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
             <select
               value={instrumentMode}
               onChange={(e) => setInstrumentMode(e.target.value as InstrumentMode)}
@@ -843,25 +1002,51 @@ export function ArCameraModal({ open, onClose, onStatusChange }: ArCameraModalPr
             </div>
           ) : null}
 
-          {/* Clickable AND gesture-selectable AR Menu */}
+          {/* Clickable AND gesture-selectable AR Menu with draggable Volume bar */}
           {menuOpen ? (
-            <div className="pointer-events-auto absolute inset-x-0 top-[14%] mx-auto grid w-[80%] max-w-xl grid-cols-3 gap-2.5">
-              {menuCards.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={card.action}
-                  className="flex min-h-[72px] cursor-pointer flex-col items-center justify-center rounded-xl border border-white/25 bg-black/80 p-2 text-center backdrop-blur-md transition hover:scale-[1.04]"
-                  style={{ boxShadow: `0 0 18px ${card.accent}35` }}
-                >
-                  <span className="text-[10px] font-medium uppercase tracking-wider text-slate-300">
-                    {card.label}
+            <div className="pointer-events-auto absolute inset-x-0 top-[16%] mx-auto w-[58%] max-w-lg space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                {menuCards.map((card) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={card.action}
+                    className="flex min-h-[70px] cursor-pointer flex-col items-center justify-center rounded-xl border border-white/25 bg-black/80 p-2 text-center backdrop-blur-md transition hover:scale-[1.03]"
+                    style={{ boxShadow: `0 0 18px ${card.accent}35` }}
+                  >
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-slate-300">
+                      {card.label}
+                    </span>
+                    <span className="mt-1 font-display text-base font-bold" style={{ color: card.accent }}>
+                      {card.value}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Draggable Volume Progress Bar (0% -> 100%) */}
+              <div className="rounded-xl border border-amber-400/35 bg-black/80 px-4 py-3 backdrop-blur-md">
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="font-semibold uppercase tracking-wider text-amber-200">
+                    Volume (arraste com dedo ou mouse)
                   </span>
-                  <span className="mt-1 font-display text-sm font-bold" style={{ color: card.accent }}>
-                    {card.value}
+                  <span className="font-mono-tech font-bold text-amber-300">
+                    {Math.round(masterVolume * 100)}%
                   </span>
-                </button>
-              ))}
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={masterVolume}
+                  style={{ '--slider-accent': '#ffbe0b' } as React.CSSProperties}
+                  onChange={(e) =>
+                    useStudioStore.getState().updateMaster({ volume: Number(e.target.value) })
+                  }
+                  className="studio-slider h-3"
+                />
+              </div>
             </div>
           ) : null}
 

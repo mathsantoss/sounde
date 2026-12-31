@@ -13,6 +13,11 @@ import { BUILT_IN_SCENES } from './presets.js';
 import { StudioSceneSchema } from './schemas.js';
 import { DRUM_PADS, SYNTH_STYLE_OPTIONS } from './instruments.js';
 import { REAL_SONGS } from './realSongs.js';
+import {
+  FRETBOARD_INSTRUMENTS,
+  OPEN_CHORDS,
+  fretFrequency,
+} from './fretboard.js';
 
 test('logarithmic frequency mapping round-trips accurately', () => {
   for (const freq of [20, 55, 110, 440, 1000, 4200, 16000, 20000]) {
@@ -79,4 +84,14 @@ test('all real songs have valid frequencies, steps, and BPM', () => {
   }
   assert.equal(DRUM_PADS.length, 6);
   assert.equal(SYNTH_STYLE_OPTIONS.length, 5);
+});
+
+test('fretboard tunings and fretFrequency match real equal temperament', () => {
+  assert.equal(FRETBOARD_INSTRUMENTS.length, 5);
+  assert.equal(OPEN_CHORDS.length, 10);
+  assert.ok(Math.abs(fretFrequency(110, 12) - 220) < 0.01);
+  assert.ok(Math.abs(fretFrequency(82.41, 12) - 164.82) < 0.01);
+  const bass = FRETBOARD_INSTRUMENTS.find((i) => i.id === 'bass');
+  assert.equal(bass?.strings.length, 4);
+  assert.equal(bass?.strings[0].label, 'E1');
 });

@@ -5,6 +5,7 @@ import {
   Check,
   Circle,
   FolderOpen,
+  Guitar,
   Maximize2,
   PanelLeft,
   PanelRight,
@@ -29,6 +30,7 @@ export interface TopBarProps {
   arActive: boolean;
   arDelegate: 'GPU' | 'CPU' | null;
   onToggleAr: () => void;
+  onOpenFretboard: () => void;
 }
 
 export function TopBar({
@@ -40,6 +42,7 @@ export function TopBar({
   arActive,
   arDelegate,
   onToggleAr,
+  onOpenFretboard,
 }: TopBarProps) {
   const audioReady = useStudioStore((s) => s.audioReady);
   const apiOnline = useStudioStore((s) => s.apiOnline);
@@ -131,6 +134,18 @@ export function TopBar({
             <span className="font-mono-tech text-emerald-200/85">· {apiLatencyMs} ms</span>
           ) : null}
         </div>
+
+        {/* Fretboard (Guitoro-style Guitar / Acoustic / Bass view) */}
+        <button
+          type="button"
+          onClick={onOpenFretboard}
+          aria-label="Abrir braço de guitarra, violão e baixo"
+          title="Abrir Guitarra, Violão e Baixo interativo"
+          className="flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-400/12 px-2 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-400/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+        >
+          <Guitar className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Braço</span>
+        </button>
 
         {/* Camera AR toggle */}
         <button
@@ -259,10 +274,10 @@ export function TopBar({
             type="button"
             onClick={() => void startAudio()}
             title="Iniciar o som neste dispositivo"
-            className="hidden cursor-pointer items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-400 to-fuchsia-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_0_18px_rgba(0,229,255,0.4)] transition hover:brightness-110 sm:flex"
+            className="flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg bg-gradient-to-r from-cyan-400 to-fuchsia-500 px-2.5 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_0_18px_rgba(0,229,255,0.4)] transition hover:brightness-110"
           >
             <Volume2 className="h-3.5 w-3.5" />
-            Ativar
+            <span className="hidden sm:inline">Ativar</span>
           </button>
         ) : null}
 

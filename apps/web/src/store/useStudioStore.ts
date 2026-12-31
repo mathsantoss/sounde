@@ -3,6 +3,7 @@ import {
   AUTO_AUDIO_TRACKS,
   BUILT_IN_SCENES,
   DEFAULT_MASTER_SETTINGS,
+  FRETBOARD_INSTRUMENTS,
   REAL_SONGS,
   frequencyToNeonHex,
   frequencyToNoteInfo,
@@ -10,6 +11,7 @@ import {
   suggestedLengthForFrequency,
   suggestedThicknessForFrequency,
   type AutoAudioTrack,
+  type FretboardInstrumentId,
   type InstrumentMode,
   type MasterSettings,
   type RealSongPreset,
@@ -91,6 +93,8 @@ interface StudioState {
   ambienceFollowPreset: boolean;
   instrumentMode: InstrumentMode;
   synthStyle: SynthStyle;
+  fretboardOpen: boolean;
+  fretboardInstrument: FretboardInstrumentId;
 
   initStudio: () => Promise<void>;
   startAudio: () => Promise<void>;
@@ -119,6 +123,8 @@ interface StudioState {
   setAmbienceFollowPreset: (follow: boolean) => void;
   setInstrumentMode: (mode: InstrumentMode) => void;
   setSynthStyle: (style: SynthStyle) => void;
+  setFretboardOpen: (open: boolean) => void;
+  applyFretboardInstrument: (id: FretboardInstrumentId) => void;
   loadRealSong: (song: RealSongPreset, autoPlay?: boolean) => Promise<void>;
   setPresetsOpen: (open: boolean) => void;
   loadScene: (scene: StudioScene) => void;
@@ -157,6 +163,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   ambienceFollowPreset: true,
   instrumentMode: 'strings',
   synthStyle: 'bright',
+  fretboardOpen: false,
+  fretboardInstrument: 'single-coil',
 
   initStudio: async () => {
     const [health, scenesResult] = await Promise.all([checkApiHealth(), fetchScenes()]);
@@ -402,8 +410,51 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   setAmbienceFollowPreset: (follow) => set({ ambienceFollowPreset: follow }),
-  setInstrumentMode: (mode) => set({ instrumentMode: mode }),
+  setInstrumentMode: (mode) => {
+    set({ instrumentMode: mode });
+    // Automatically load realistic guitar tuning & timbre when switching to Guitar
+    if (mode === 'guitar') {
+      get().applyFretboardInstrument(get().fretboardInstrument === 'bass' ? 'single-coil' : get().fretboardInstrument);
+    }
+  },
   setSynthStyle: (style) => set({ synthStyle: style }),
+  setFretboardOpen: (open) => set({ fretboardOpen: open }),
+
+  applyFretboardInstrument: (id) => {
+    const spec =
+      FRETBOARD_INSTRUMENTS.find((i) => i.id === id) ?? FRETBOARD_INSTRUMENTS[2];
+    const realStrings: StringConfig[] = spec.strings.map((st, idx) => ({
+      id: `${spec.id}-${idx}`,
+      label: st.label,
+      frequency: st.frequency,
+      lengthRatio: Number((0.96 - idx * 0.05).toFixed(2)),
+      thickness: st.thickness,
+      waveform: 'karplus',
+      colorMode: 'custom',
+      customColor: st.color,
+      glowIntensity: 1.35,
+      volume: 0.82,
+      pan: Number((-0.38 + (idx / Math.max(1, spec.strings.length - 1)) * 0.76).toFixed(2)),
+      decay: spec.decay,
+      damping: spec.damping,
+      harmonics: spec.harmonics,
+      sustain: false,
+      muted: false,
+      solo: false,
+    }));
+    sharedAudioEngine.stopAllDrones();
+    set({
+      fretboardInstrument: spec.id,
+      strings: realStrings,
+      selectedId: realStrings[0]?.id ?? null,
+      activeSceneId: spec.id,
+      activeSceneName: spec.label,
+    });
+    get().updateMaster({
+      drive: spec.drive,
+      lowpassCutoff: spec.lowpassCutoff,
+    });
+  },
 
   loadRealSong: async (song, autoPlay = false) => {
     const newStrings: StringConfig[] = song.stringFrequencies.map((item, idx) => ({

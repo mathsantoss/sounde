@@ -19,6 +19,9 @@ const PresetsModal = lazy(() =>
 const ArCameraModal = lazy(() =>
   import('./components/ArCameraModal').then((m) => ({ default: m.ArCameraModal })),
 );
+const FretboardStudioModal = lazy(() =>
+  import('./components/FretboardStudioModal').then((m) => ({ default: m.FretboardStudioModal })),
+);
 
 export default function App() {
   const initStudio = useStudioStore((s) => s.initStudio);
@@ -32,8 +35,10 @@ export default function App() {
   const [shareCopied, setShareCopied] = useState(false);
   const [arOpen, setArOpen] = useState(false);
   const [arDelegate, setArDelegate] = useState<'GPU' | 'CPU' | null>(null);
+  const fretboardOpen = useStudioStore((s) => s.fretboardOpen);
+  const setFretboardOpen = useStudioStore((s) => s.setFretboardOpen);
 
-  // Initialize studio and hydrate shared scene from URL hash if present
+  // Initialize studio, hydrate shared scene, and unlock Web Audio on first mobile gesture
   useEffect(() => {
     void initStudio();
     const shared = parseSceneFromHash(window.location.hash);
@@ -50,6 +55,32 @@ export default function App() {
         builtIn: false,
       });
     }
+
+    const unlockOnGesture = () => {
+      const st = useStudioStore.getState();
+      sharedAudioEngine.unlockSync(st.master);
+      if (!st.audioReady) {
+        void st.startAudio();
+      }
+      if (sharedAudioEngine.isReady()) {
+        window.removeEventListener('touchstart', unlockOnGesture);
+        window.removeEventListener('touchend', unlockOnGesture);
+        window.removeEventListener('pointerdown', unlockOnGesture);
+        window.removeEventListener('click', unlockOnGesture);
+      }
+    };
+
+    window.addEventListener('touchstart', unlockOnGesture, { passive: true });
+    window.addEventListener('touchend', unlockOnGesture, { passive: true });
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
+    window.addEventListener('click', unlockOnGesture, { passive: true });
+
+    return () => {
+      window.removeEventListener('touchstart', unlockOnGesture);
+      window.removeEventListener('touchend', unlockOnGesture);
+      window.removeEventListener('pointerdown', unlockOnGesture);
+      window.removeEventListener('click', unlockOnGesture);
+    };
   }, [initStudio]);
 
   // Global keyboard shortcuts: Space (stop auto/strum), 1-9 (pluck), Z (Zen Mode), Esc (exit Zen / AR)
@@ -151,6 +182,7 @@ export default function App() {
           arActive={arOpen}
           arDelegate={arDelegate}
           onToggleAr={() => setArOpen((prev) => !prev)}
+          onOpenFretboard={() => setFretboardOpen(true)}
         />
       ) : null}
 
@@ -227,6 +259,15 @@ export default function App() {
             open={arOpen}
             onClose={() => setArOpen(false)}
             onStatusChange={handleArStatus}
+          />
+        </Suspense>
+      ) : null}
+
+      {fretboardOpen ? (
+        <Suspense fallback={null}>
+          <FretboardStudioModal
+            open={fretboardOpen}
+            onClose={() => setFretboardOpen(false)}
           />
         </Suspense>
       ) : null}

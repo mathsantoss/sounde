@@ -67,8 +67,21 @@ export class AudioEngine {
     return this.initialized && this.ctx !== null && this.ctx.state === 'running';
   }
 
-  /** Synchronously creates and resumes AudioContext inside a user gesture (mobile fix). */
+  /**
+   * Synchronously creates, configures iOS playback session, plays a 1-sample
+   * silent buffer, and resumes AudioContext inside a user gesture (iOS/Android fix).
+   */
   unlockSync(master?: MasterSettings): boolean {
+    // Allow audio on iOS even when the physical silent/ringer switch is ON
+    const nav = navigator as unknown as { audioSession?: { type: string } };
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      try {
+        nav.audioSession.type = 'playback';
+      } catch {
+        // ignore unsupported audioSession
+      }
+    }
+
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
@@ -78,15 +91,35 @@ export class AudioEngine {
       this.buildMasterGraph(this.ctx);
       this.initialized = true;
     }
+
     if (master) this.applyMasterSettings(master);
-    if (this.ctx.state === 'suspended') void this.ctx.resume();
+
+    const state = this.ctx.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      void this.ctx.resume();
+    }
+
+    // Play a 1-sample silent buffer to guarantee hardware audio unlock on iOS Safari
+    try {
+      const silent = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+      const src = this.ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(this.ctx.destination);
+      src.start(0);
+    } catch {
+      // ignore if already running
+    }
+
     return this.ctx.state === 'running' || this.initialized;
   }
 
   async ensureStarted(master?: MasterSettings): Promise<boolean> {
     this.unlockSync(master);
     if (!this.ctx) return false;
-    if (this.ctx.state === 'suspended') await this.ctx.resume();
+    const state = this.ctx.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      await this.ctx.resume();
+    }
     return this.ctx.state === 'running';
   }
 
