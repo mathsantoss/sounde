@@ -23,14 +23,25 @@ export interface TrackingHandSnapshot {
   wristY: number;
 }
 
+/**
+ * Rotation-invariant extended finger detection using joint-to-wrist distance
+ * ratios instead of fragile raw Y comparisons. Works accurately even when the
+ * user tilts or rotates their hands sideways during musical gestures.
+ */
 export function detectExtendedFingers(
   pts: Array<{ x: number; y: number }>,
-  label: 'Left' | 'Right',
+  _label: 'Left' | 'Right',
 ): FingerName[] {
   if (pts.length < 21) return [];
   const extended: FingerName[] = [];
-  const thumbExtended = label === 'Right' ? pts[4].x > pts[3].x : pts[4].x < pts[3].x;
-  if (thumbExtended) extended.push('thumb');
+  const wrist = pts[0];
+  const pinkyMcp = pts[17];
+
+  // Thumb: compare tip-to-pinkyMcp vs IP-to-pinkyMcp distance (palm-orientation independent)
+  const thumbTipDist = Math.hypot(pts[4].x - pinkyMcp.x, pts[4].y - pinkyMcp.y);
+  const thumbIpDist = Math.hypot(pts[3].x - pinkyMcp.x, pts[3].y - pinkyMcp.y);
+  if (thumbTipDist > thumbIpDist * 1.09) extended.push('thumb');
+
   const checks: Array<[number, number, FingerName]> = [
     [8, 6, 'index'],
     [12, 10, 'middle'],
@@ -38,7 +49,9 @@ export function detectExtendedFingers(
     [20, 18, 'pinky'],
   ];
   for (const [tip, pip, name] of checks) {
-    if (pts[tip].y < pts[pip].y) extended.push(name);
+    const tipDist = Math.hypot(pts[tip].x - wrist.x, pts[tip].y - wrist.y);
+    const pipDist = Math.hypot(pts[pip].x - wrist.x, pts[pip].y - wrist.y);
+    if (tipDist > pipDist * 1.12) extended.push(name);
   }
   return extended;
 }
@@ -91,8 +104,15 @@ export class HandTrackingController {
   private lastDetectMs = 0;
   private callbacks: TrackingCallbacks;
 
-  private smoothers = [new HandLandmarkSmoother(1.5, 0.06), new HandLandmarkSmoother(1.5, 0.06)];
-  private pinches = [new PinchStateMachine(), new PinchStateMachine()];
+  // Keyed by handedness so brief single-hand dropouts never swap filter/pinch state
+  private smoothers: Record<'Left' | 'Right', HandLandmarkSmoother> = {
+    Left: new HandLandmarkSmoother(1.6, 0.055),
+    Right: new HandLandmarkSmoother(1.6, 0.055),
+  };
+  private pinches: Record<'Left' | 'Right', PinchStateMachine> = {
+    Left: new PinchStateMachine(),
+    Right: new PinchStateMachine(),
+  };
 
   constructor(callbacks: TrackingCallbacks = {}) {
     this.callbacks = callbacks;
@@ -162,9 +182,9 @@ export class HandTrackingController {
           baseOptions: { modelAssetPath: MODEL_URL, delegate: 'GPU' },
           runningMode: 'VIDEO',
           numHands: 2,
-          minHandDetectionConfidence: 0.5,
-          minHandPresenceConfidence: 0.5,
-          minTrackingConfidence: 0.5,
+          minHandDetectionConfidence: 0.6,
+          minHandPresenceConfidence: 0.6,
+          minTrackingConfidence: 0.55,
         });
         this.activeDelegate = 'GPU';
       } catch {
@@ -173,9 +193,9 @@ export class HandTrackingController {
           baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
           runningMode: 'VIDEO',
           numHands: 2,
-          minHandDetectionConfidence: 0.5,
-          minHandPresenceConfidence: 0.5,
-          minTrackingConfidence: 0.5,
+          minHandDetectionConfidence: 0.6,
+          minHandPresenceConfidence: 0.6,
+          minTrackingConfidence: 0.55,
         });
         this.activeDelegate = 'CPU';
       }
@@ -218,16 +238,16 @@ export class HandTrackingController {
           const rawHands = result.landmarks ?? [];
           const handednessList = result.handedness ?? [];
           const snapshots: TrackingHandSnapshot[] = rawHands.slice(0, 2).map((raw, i) => {
-            const smoothed = this.smoothers[i].smooth(raw, now);
             const rawLabel = handednessList[i]?.[0]?.categoryName;
             const handedness: 'Left' | 'Right' =
               rawLabel === 'Left' || rawLabel === 'Right' ? rawLabel : i === 0 ? 'Left' : 'Right';
+            const smoothed = this.smoothers[handedness].smooth(raw, now);
             const extendedFingers = detectExtendedFingers(smoothed, handedness);
             const tiltAngle = computeWristTilt(smoothed, handedness);
             const thumbTip = smoothed[4];
             const indexTip = smoothed[8];
             const dist = landmarkDistance(thumbTip, indexTip);
-            const p = this.pinches[i].update(dist, now);
+            const p = this.pinches[handedness].update(dist, now);
             return {
               landmarks: smoothed,
               handedness,
@@ -276,8 +296,10 @@ export class HandTrackingController {
     }
     this.video = null;
     this.activeDelegate = null;
-    this.smoothers.forEach((s) => s.reset());
-    this.pinches.forEach((p) => p.reset());
+    this.smoothers.Left.reset();
+    this.smoothers.Right.reset();
+    this.pinches.Left.reset();
+    this.pinches.Right.reset();
     this.callbacks.onHands?.([], performance.now());
     this.callbacks.onStatus?.({ phase: 'idle', active: false, delegate: null });
   }

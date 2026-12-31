@@ -53,6 +53,7 @@ export type AutoPlayerSlice = Pick<
   | 'setAutoVolume'
   | 'setAutoLoop'
   | 'setAutoSpeed'
+  | 'seekAutoPlay'
 >;
 
 export const createAutoPlayerSlice: StateCreator<StudioState, [], [], AutoPlayerSlice> = (set, get) => ({
@@ -126,5 +127,11 @@ export const createAutoPlayerSlice: StateCreator<StudioState, [], [], AutoPlayer
   setAutoSpeed: (speed) => {
     get().updateMaster({ autoPlaySpeed: speed });
     autoPlayer?.setSpeed(speed);
+  },
+
+  seekAutoPlay: (progress) => {
+    const clamped = Math.max(0, Math.min(1, progress));
+    set({ autoProgress: clamped });
+    autoPlayer?.seek(clamped);
   },
 });

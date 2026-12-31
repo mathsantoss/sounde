@@ -67,6 +67,14 @@ export class AutoPlayerEngine {
     this.loop = loop;
   }
 
+  seek(progress: number): void {
+    if (!this.track) return;
+    const clamped = Math.max(0, Math.min(0.999, progress));
+    this.currentBeat = clamped * this.track.loopBeats;
+    this.lastTickTime = performance.now();
+    this.callbacks.onProgress(clamped);
+  }
+
   isPlaying(): boolean {
     return this.playing;
   }

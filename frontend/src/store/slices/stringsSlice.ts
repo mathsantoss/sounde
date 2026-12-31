@@ -112,7 +112,14 @@ export const createStringsSlice: StateCreator<StudioState, [], [], StringsSlice>
       return merged;
     });
     set({ strings: nextStrings });
-    sharedAudioEngine.syncDrones(nextStrings);
+    if (patch.sustain === true) {
+      sharedAudioEngine.unlockSync(master);
+      void get().startAudio().then(() => {
+        sharedAudioEngine.syncDrones(get().strings);
+      });
+    } else {
+      sharedAudioEngine.syncDrones(nextStrings);
+    }
   },
 
   duplicateString: (id) => {

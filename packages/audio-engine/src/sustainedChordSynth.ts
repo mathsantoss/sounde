@@ -1,4 +1,11 @@
-export type GestureTimbre = 'warm-pad' | 'rhodes' | 'soft-organ' | 'bright-pad';
+export type GestureTimbre =
+  | 'warm-pad'
+  | 'rhodes'
+  | 'soft-organ'
+  | 'bright-pad'
+  | 'glass-chime'
+  | 'choir-pad'
+  | 'guitar-pad';
 
 export interface GestureTimbreOption {
   id: GestureTimbre;
@@ -11,6 +18,9 @@ export const GESTURE_TIMBRE_OPTIONS: GestureTimbreOption[] = [
   { id: 'rhodes', label: 'Rhodes', description: 'Piano elétrico suave e aveludado' },
   { id: 'soft-organ', label: 'Soft Organ', description: 'Órgão harmônico sustentado' },
   { id: 'bright-pad', label: 'Bright Pad', description: 'Synth aberto responsivo ao tilt' },
+  { id: 'glass-chime', label: 'Glass Chime', description: 'Timbre cristalino etéreo com harmônicos altos' },
+  { id: 'choir-pad', label: 'Choir Pad', description: 'Pad vocal aveludado estilo coral' },
+  { id: 'guitar-pad', label: 'Guitar Swell', description: 'Guitarra ambiente com corpo quente e swell' },
 ];
 
 export interface SustainedChordOptions {
@@ -290,6 +300,20 @@ export class SustainedChordSynth {
       addOsc('sawtooth', frequency, -7, 0.34);
       addOsc('sawtooth', frequency, 7, 0.34);
       addOsc('triangle', frequency * 0.5, 0, 0.18);
+    } else if (timbre === 'glass-chime') {
+      addOsc('sine', frequency, -2, 0.52);
+      addOsc('sine', frequency * 2, 3, 0.24);
+      addOsc('sine', frequency * 3, -4, 0.12);
+      addOsc('triangle', frequency * 4, 0, 0.05);
+    } else if (timbre === 'choir-pad') {
+      addOsc('sawtooth', frequency, -9, 0.22);
+      addOsc('triangle', frequency, 0, 0.42);
+      addOsc('sawtooth', frequency, 9, 0.22);
+      addOsc('sine', frequency * 2, 4, 0.1);
+    } else if (timbre === 'guitar-pad') {
+      addOsc('sawtooth', frequency, -3, 0.26);
+      addOsc('triangle', frequency, 3, 0.44);
+      addOsc('triangle', frequency * 2, 0, 0.16);
     } else {
       // warm-pad (default): silky sustained pad closely matching reference video
       addOsc('triangle', frequency, -5, 0.44);
@@ -320,6 +344,9 @@ export class SustainedChordSynth {
     if (timbre === 'warm-pad') return Math.min(masterCutoff, Math.max(420, frequency * 4.5));
     if (timbre === 'rhodes') return Math.min(masterCutoff, Math.max(600, frequency * 6.5));
     if (timbre === 'soft-organ') return Math.min(masterCutoff, Math.max(700, frequency * 7.2));
+    if (timbre === 'glass-chime') return Math.min(masterCutoff, Math.max(1200, frequency * 10));
+    if (timbre === 'choir-pad') return Math.min(masterCutoff, Math.max(550, frequency * 3.8));
+    if (timbre === 'guitar-pad') return Math.min(masterCutoff, Math.max(750, frequency * 5.2));
     return Math.min(18000, Math.max(450, masterCutoff));
   }
 

@@ -623,6 +623,126 @@ export class AudioEngine {
     sub.stop(now + dur + 0.05);
   }
 
+  /**
+   * Dedicated realistic Guitar voice:
+   * - Short filtered-noise pick attack transient
+   * - Dual detuned string body (sawtooth + triangle) with palm/damping decay
+   * - Guitar body resonance peaking EQ (low-mid 190Hz + presence 2.4kHz)
+   * - Subtle tube warmth saturation + cabinet lowpass
+   */
+  private playGuitarNote(opts: {
+    frequency: number;
+    velocity?: number;
+    duration?: number;
+    volume?: number;
+    pan?: number;
+    damping?: number;
+  }): void {
+    const input = this.getInputNode();
+    if (!this.ctx || !input || !this.reserveVoice()) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const freq = Math.min(16000, Math.max(40, opts.frequency * this.pitchFactor()));
+    const vel = Math.min(1, Math.max(0.15, opts.velocity ?? 0.85));
+    const dur = Math.min(6.5, Math.max(0.4, opts.duration ?? 3.2));
+    const damping = opts.damping ?? 0.22;
+    const vol = (opts.volume ?? 0.78) * vel;
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = opts.pan ?? 0;
+    panner.connect(input);
+
+    // Subtle amp/tube saturation
+    const drive = ctx.createWaveShaper();
+    drive.curve = makeDriveCurve(0.28 + vel * 0.16);
+    drive.oversample = this.quality === 'ultra' ? '2x' : 'none';
+
+    // Guitar body low-mid warmth (~190 Hz)
+    const bodyEq = ctx.createBiquadFilter();
+    bodyEq.type = 'peaking';
+    bodyEq.frequency.value = Math.min(320, Math.max(120, freq * 0.95));
+    bodyEq.Q.value = 1.6;
+    bodyEq.gain.value = 4.2;
+
+    // Pick presence (~2.4 kHz)
+    const presenceEq = ctx.createBiquadFilter();
+    presenceEq.type = 'peaking';
+    presenceEq.frequency.value = 2400;
+    presenceEq.Q.value = 1.4;
+    presenceEq.gain.value = 3.2;
+
+    // Dynamic lowpass modeling string harmonic decay & cabinet roll-off
+    const cabFilter = ctx.createBiquadFilter();
+    cabFilter.type = 'lowpass';
+    cabFilter.Q.value = 1.1;
+    const startCut = Math.min(6800, Math.max(1600, freq * (9 + vel * 6) * (1 - damping * 0.45)));
+    cabFilter.frequency.setValueAtTime(startCut, now);
+    cabFilter.frequency.exponentialRampToValueAtTime(
+      Math.max(420, freq * 2.1),
+      now + Math.max(0.22, dur * 0.55),
+    );
+
+    const outGain = ctx.createGain();
+    outGain.gain.setValueAtTime(0.0001, now);
+    outGain.gain.linearRampToValueAtTime(Math.min(0.62, vol * 0.38), now + 0.004);
+    outGain.gain.exponentialRampToValueAtTime(Math.max(0.001, vol * 0.14), now + 0.24);
+    outGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+    // String oscillators (slight pluck pitch bend down in first 35ms)
+    const o1 = ctx.createOscillator();
+    o1.type = 'sawtooth';
+    o1.frequency.setValueAtTime(freq * (1 + vel * 0.009), now);
+    o1.frequency.exponentialRampToValueAtTime(freq, now + 0.038);
+
+    const o2 = ctx.createOscillator();
+    o2.type = 'triangle';
+    o2.frequency.setValueAtTime(freq, now);
+    o2.detune.value = 3.5;
+
+    const g1 = ctx.createGain();
+    g1.gain.value = 0.62;
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.48;
+
+    o1.connect(g1);
+    o2.connect(g2);
+    g1.connect(drive);
+    g2.connect(drive);
+
+    // Short filtered noise burst simulating a plectrum/pick strike
+    const pickSamples = Math.max(64, Math.floor(ctx.sampleRate * 0.018));
+    const pickBuf = ctx.createBuffer(1, pickSamples, ctx.sampleRate);
+    const pickData = pickBuf.getChannelData(0);
+    for (let i = 0; i < pickSamples; i++) {
+      pickData[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / pickSamples, 2.2);
+    }
+    const pickSrc = ctx.createBufferSource();
+    pickSrc.buffer = pickBuf;
+    const pickBp = ctx.createBiquadFilter();
+    pickBp.type = 'bandpass';
+    pickBp.frequency.value = Math.min(4800, Math.max(1200, freq * 4.2));
+    pickBp.Q.value = 1.8;
+    const pickGain = ctx.createGain();
+    pickGain.gain.value = 0.55 * vel;
+    pickSrc.connect(pickBp);
+    pickBp.connect(pickGain);
+    pickGain.connect(drive);
+
+    drive.connect(bodyEq);
+    bodyEq.connect(presenceEq);
+    presenceEq.connect(cabFilter);
+    cabFilter.connect(outGain);
+    outGain.connect(panner);
+
+    this.releaseVoiceAfter(o1);
+    o1.start(now);
+    o2.start(now);
+    pickSrc.start(now);
+    o1.stop(now + dur + 0.05);
+    o2.stop(now + dur + 0.05);
+    pickSrc.stop(now + 0.03);
+  }
+
   playInstrumentNote(
     mode: InstrumentMode,
     synthStyle: SynthStyle,
@@ -674,23 +794,27 @@ export class AudioEngine {
       );
       return;
     }
-    // 'strings' | 'guitar' -> Karplus-Strong AudioWorklet
+    if (mode === 'guitar') {
+      this.playGuitarNote(opts);
+      return;
+    }
+    // 'strings' -> Karplus-Strong AudioWorklet
     this.playKarplusPluck(
       {
         id: opts.stringId ?? mode,
         label: mode,
         frequency: Math.min(20000, Math.max(20, opts.frequency * this.pitchFactor())),
         lengthRatio: 0.7,
-        thickness: mode === 'guitar' ? 3 : 2.5,
+        thickness: 2.5,
         waveform: 'karplus',
         colorMode: 'spectrum',
         customColor: '#00e5ff',
         glowIntensity: 1.2,
         volume: opts.volume ?? 0.76,
         pan: opts.pan ?? 0,
-        decay: opts.duration ?? (mode === 'guitar' ? 3.2 : 3.8),
-        damping: opts.damping ?? (mode === 'guitar' ? 0.16 : 0.28),
-        harmonics: mode === 'guitar' ? 0.88 : 0.68,
+        decay: opts.duration ?? 3.8,
+        damping: opts.damping ?? 0.28,
+        harmonics: 0.68,
         sustain: false,
         muted: false,
         solo: false,

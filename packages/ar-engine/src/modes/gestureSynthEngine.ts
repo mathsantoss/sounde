@@ -2,7 +2,18 @@ import { frequencyToNeonHex, frequencyToNoteInfo } from '@sounde/shared';
 import type { FingerName, TrackingHandSnapshot } from '../HandTrackingController.js';
 
 export type GestureSynthMode = 'gesture' | 'theremin' | 'monopiano';
-export type ChordStyle = 'triad' | 'major1stInv' | '7th' | '9th' | 'power' | 'maj7' | 'dom7';
+export type ChordStyle =
+  | 'triad'
+  | 'major1stInv'
+  | '7th'
+  | '9th'
+  | 'power'
+  | 'maj7'
+  | 'dom7'
+  | 'sus2'
+  | 'sus4'
+  | 'add9'
+  | 'dim';
 export type ScaleQuality = 'major' | 'minor';
 export type ChordNotation = 'standard' | 'case';
 export type InputSource = 'camera' | 'keyboard';
@@ -63,19 +74,23 @@ export interface GestureSynthFrameResult {
 
 export const KEY_ROOTS: Array<{ name: string; hz: number }> = [
   { name: 'C', hz: 130.81 },
+  { name: 'C#', hz: 138.59 },
   { name: 'D', hz: 146.83 },
   { name: 'Eb', hz: 155.56 },
   { name: 'E', hz: 164.81 },
   { name: 'F', hz: 174.61 },
+  { name: 'F#', hz: 185.0 },
   { name: 'G', hz: 196.0 },
+  { name: 'Ab', hz: 207.65 },
   { name: 'A', hz: 220.0 },
   { name: 'Bb', hz: 233.08 },
+  { name: 'B', hz: 246.94 },
 ];
 
 export const ROMAN_DEGREES = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'] as const;
 const ROMAN_MINOR_DEGREES = ['i', 'ii°', 'III', 'iv', 'v', 'VI', 'VII'] as const;
 const KEY_NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'] as const;
-const KEY_SEMITONES = [0, 2, 3, 4, 5, 7, 9, 10] as const;
+const KEY_SEMITONES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
 
 const MAJOR_SCALE_INTERVALS = [0, 2, 4, 5, 7, 9, 11] as const;
 const MINOR_SCALE_INTERVALS = [0, 2, 3, 5, 7, 8, 10] as const;
@@ -98,6 +113,7 @@ export function chordNoteCount(style: ChordStyle): number {
     case '7th':
     case 'maj7':
     case 'dom7':
+    case 'add9':
       return 4;
     case '9th':
       return 5;
@@ -244,6 +260,17 @@ export class GestureSynthEngine {
       ext = 'maj7';
     } else if (style === 'dom7') {
       ext = '7';
+    } else if (style === 'sus2') {
+      base = rootName;
+      ext = 'sus2';
+    } else if (style === 'sus4') {
+      base = rootName;
+      ext = 'sus4';
+    } else if (style === 'add9') {
+      ext = 'add9';
+    } else if (style === 'dim') {
+      base = rootName;
+      ext = '°';
     }
 
     return { base, ext, roman, full: `${base}${ext}` };
@@ -287,6 +314,18 @@ export class GestureSynthEngine {
         break;
       case 'dom7':
         intervals = [0, 4, 7, 10];
+        break;
+      case 'sus2':
+        intervals = [0, 2, 7];
+        break;
+      case 'sus4':
+        intervals = [0, 5, 7];
+        break;
+      case 'add9':
+        intervals = isMajor ? [0, 4, 7, 14] : [0, 3, 7, 14];
+        break;
+      case 'dim':
+        intervals = [0, 3, 6];
         break;
       case 'triad':
       default:

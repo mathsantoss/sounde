@@ -64,6 +64,7 @@ export interface StudioState {
   setAutoVolume: (volume: number) => void;
   setAutoLoop: (loop: boolean) => void;
   setAutoSpeed: (speed: number) => void;
+  seekAutoPlay: (progress: number) => void;
   setAmbienceType: (type: AmbienceType) => void;
   setAmbienceVolume: (volume: number) => void;
   setAmbienceFollowPreset: (follow: boolean) => void;

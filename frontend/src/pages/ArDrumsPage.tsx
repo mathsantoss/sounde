@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ArDrumsEngine, computeObjectCoverTransform } from '@sounde/ar-engine';
 import { sharedAudioEngine } from '@sounde/audio-engine';
+import { Button } from '@/components/ui/button';
 import { ArPageShell } from '@/features/ar/components/ArPageShell';
+import { DraggablePanel } from '@/features/ar/components/DraggablePanel';
 import { DualHandVirtualMenu } from '@/features/ar/components/DualHandVirtualMenu';
 import { useHandTracking } from '@/features/ar/hooks/useHandTracking';
 import {
@@ -11,6 +14,7 @@ import {
   drawHorizontalVuMeter,
   drawNoteFlash,
 } from '@/features/ar/renderers/arCanvasHelpers';
+import { cn } from '@/lib/utils';
 import { useStudioStore } from '@/store/useStudioStore';
 
 export function ArDrumsPage() {
@@ -23,7 +27,10 @@ export function ArDrumsPage() {
   const [kickMuted, setKickMuted] = useState(false);
   const [snareMuted, setSnareMuted] = useState(false);
   const [hihatMuted, setHihatMuted] = useState(false);
+  const [tomMuted, setTomMuted] = useState(false);
+  const [crashMuted, setCrashMuted] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
 
   const stickLengthRef = useRef(stickLength);
   const showSkeletonRef = useRef(showSkeleton);
@@ -108,10 +115,125 @@ export function ArDrumsPage() {
       delegate={status.delegate}
       phase={status.phase}
       error={status.error}
+      extraActions={
+        <>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            onClick={() => engineRef.current.resetEnergy()}
+            aria-label="Resetar pads"
+            title="Resetar animação dos pads"
+          >
+            <RotateCcw />
+          </Button>
+          <Button
+            variant={showSettings ? 'secondary' : 'outline'}
+            size="icon-sm"
+            onClick={() => setShowSettings((v) => !v)}
+            aria-label="Configurações de Bateria AR"
+            title="Configurações (Pads, baqueta, esqueleto, volume)"
+          >
+            <SlidersHorizontal />
+          </Button>
+        </>
+      }
     >
       <video ref={videoRef} playsInline muted className="h-full w-full -scale-x-100 object-cover" />
       <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
 
+      {/* Draggable Standardized Settings Popover */}
+      {showSettings ? (
+        <DraggablePanel
+          title="Ajustes de Bateria AR"
+          onClose={() => setShowSettings(false)}
+          defaultClassName="right-3 top-14"
+        >
+
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
+              Comprimento da Baqueta
+            </span>
+            <div className="grid grid-cols-3 gap-1">
+              {[
+                { val: 0.35, label: 'Curta' },
+                { val: 0.55, label: 'Normal' },
+                { val: 0.85, label: 'Longa' },
+              ].map((opt) => (
+                <button
+                  key={opt.val}
+                  type="button"
+                  onClick={() => setStickLength(opt.val)}
+                  className={cn(
+                    'cursor-pointer rounded-md border py-1 text-[10.5px] font-medium transition-colors',
+                    stickLength === opt.val
+                      ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-100'
+                      : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
+              Pads Ativos
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {[
+                { label: 'Kick', active: !kickMuted, onClick: () => setKickMuted(engineRef.current.togglePadMute('kick')) },
+                { label: 'Snare', active: !snareMuted, onClick: () => setSnareMuted(engineRef.current.togglePadMute('snare')) },
+                {
+                  label: 'Hi-Hat',
+                  active: !hihatMuted,
+                  onClick: () => {
+                    const m = engineRef.current.togglePadMute('hihat-closed');
+                    engineRef.current.togglePadMute('hihat-open');
+                    setHihatMuted(m);
+                  },
+                },
+                { label: 'Tom', active: !tomMuted, onClick: () => setTomMuted(engineRef.current.togglePadMute('tom')) },
+                { label: 'Crash', active: !crashMuted, onClick: () => setCrashMuted(engineRef.current.togglePadMute('crash')) },
+                { label: 'Esqueleto', active: showSkeleton, onClick: () => setShowSkeleton((v) => !v) },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={item.onClick}
+                  className={cn(
+                    'cursor-pointer rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors',
+                    item.active
+                      ? 'border-emerald-400/50 bg-emerald-500/18 text-emerald-100'
+                      : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white',
+                  )}
+                >
+                  {item.label}: {item.active ? 'ON' : 'OFF'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <div className="flex justify-between text-[10px] text-slate-300">
+              <span>Volume</span>
+              <span className="font-mono-tech text-amber-300">{Math.round(master.volume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={master.volume}
+              style={{ '--slider-accent': '#00f59b' } as React.CSSProperties}
+              onChange={(e) => updateMaster({ volume: Number(e.target.value) })}
+              className="studio-slider"
+            />
+          </div>
+        </DraggablePanel>
+      ) : null}
+
+      <div className="lg:hidden">
       <DualHandVirtualMenu
         leftTitle="Mão Esq. (Pads)"
         rightTitle="Mão Dir. (Baqueta)"
@@ -205,6 +327,7 @@ export function ArDrumsPage() {
           </div>
         }
       />
+      </div>
     </ArPageShell>
   );
 }

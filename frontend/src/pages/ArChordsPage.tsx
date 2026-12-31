@@ -28,11 +28,11 @@ import {
   Sparkles,
   Square,
   Trash2,
-  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ArPageShell } from '@/features/ar/components/ArPageShell';
+import { DraggablePanel } from '@/features/ar/components/DraggablePanel';
 import { DualHandVirtualMenu } from '@/features/ar/components/DualHandVirtualMenu';
 import { HandPoseIcon, type HandPoseType } from '@/features/ar/components/HandPoseIcon';
 import { QwertySynthGuide } from '@/features/ar/components/QwertySynthGuide';
@@ -846,22 +846,13 @@ export function ArChordsPage() {
         </aside>
       ) : null}
 
-      {/* Toggleable Gesture Synth Settings Popover */}
+      {/* Draggable Gesture Synth Settings Popover */}
       {showSettings ? (
-        <div className="pointer-events-auto absolute right-3 top-14 z-40 flex w-72 flex-col gap-3 rounded-2xl border border-white/15 bg-[#070b18]/92 p-3.5 shadow-2xl backdrop-blur-lg">
-          <div className="flex items-center justify-between border-b border-white/10 pb-2">
-            <span className="font-display text-xs font-bold uppercase tracking-wider text-white">
-              Ajustes do Gesture Synth
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowSettings(false)}
-              className="cursor-pointer rounded p-1 text-slate-400 hover:bg-white/10 hover:text-white"
-              aria-label="Fechar ajustes"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
+        <DraggablePanel
+          title="Ajustes do Gesture Synth"
+          onClose={() => setShowSettings(false)}
+          defaultClassName="right-3 top-14"
+        >
 
           {/* Playback behavior toggle */}
           <div className="flex flex-col gap-1.5">
@@ -949,7 +940,7 @@ export function ArChordsPage() {
               </button>
             ))}
           </div>
-        </div>
+        </DraggablePanel>
       ) : null}
 
       {/* Optional Chord Progression Looper Bar */}
