@@ -4,6 +4,8 @@ import { diffChordFrequencies } from '@sounde/audio-engine';
 import { degreeColorCss } from './features/ar/renderers/depthWaveform.ts';
 import { ChordLooper } from './features/ar/utils/chordLooper.ts';
 import { parseSceneFromHash } from './modules/share/sceneUrl.ts';
+import { PRISM_PRESETS, parseChordProgression, parseChordSymbol } from './features/prism/chordParser.ts';
+import { buildVoiceLineLayout } from './features/prism/voiceLineLayout.ts';
 
 test('parseSceneFromHash returns null for empty or invalid hashes', () => {
   assert.equal(parseSceneFromHash(''), null);
@@ -63,4 +65,24 @@ test('ChordLooper records timed progression and wraps cleanly on playback', () =
   assert.equal(looper.getStepAt(0)?.chordParts.full, 'F');
   assert.equal(looper.getStepAt(1100)?.chordParts.full, 'Am');
   assert.equal(looper.getStepAt(rec.durationMs + 50)?.chordParts.full, 'F');
+});
+
+test('PrismSynth chordParser handles rich extensions and slash chords', () => {
+  const bbm9 = parseChordSymbol('Bbm9');
+  assert.ok(bbm9);
+  assert.equal(bbm9.root, 'B');
+  assert.equal(bbm9.accidental, '♭');
+  assert.equal(bbm9.suffix, 'm9');
+  assert.ok(bbm9.midis.length >= 4);
+
+  const slash = parseChordSymbol('G/B');
+  assert.ok(slash);
+  assert.equal(slash.bassLabel, 'B');
+
+  const prog = parseChordProgression(PRISM_PRESETS[0].progression);
+  assert.equal(prog.length, 6);
+  const lay = buildVoiceLineLayout(prog, 4, true);
+  assert.equal(lay.totalBeats, 24);
+  assert.ok(lay.voices.length >= 4);
+  assert.ok(lay.chords[0].frequencies.length >= 4);
 });

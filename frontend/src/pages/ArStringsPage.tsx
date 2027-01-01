@@ -1,14 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, SlidersHorizontal, Trash2 } from 'lucide-react';
-import { INSTRUMENT_OPTIONS, type InstrumentMode } from '@sounde/shared';
-import { ArStringsEngine, computeObjectCoverTransform } from '@sounde/ar-engine';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Eye, EyeOff, Music2, SlidersHorizontal, SwitchCamera, Trash2 } from 'lucide-react';
+import { INSTRUMENT_OPTIONS, type InstrumentMode, type RealSongPreset } from '@sounde/shared';
+import {
+  ArStringsEngine,
+  computeObjectCoverTransform,
+  type AirString,
+  type ArStringsEvent,
+  type CameraFacingMode,
+  type StringPresetLayout,
+} from '@sounde/ar-engine';
 import { sharedAudioEngine, type AmbienceType } from '@sounde/audio-engine';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ArPageShell } from '@/features/ar/components/ArPageShell';
 import { AudioBoostControl } from '@/features/ar/components/AudioBoostControl';
 import { DraggablePanel } from '@/features/ar/components/DraggablePanel';
 import { DualHandVirtualMenu } from '@/features/ar/components/DualHandVirtualMenu';
 import { GestureGuidePanel } from '@/features/ar/components/GestureGuidePanel';
+import { SongStringsDrawer } from '@/features/ar/components/SongStringsDrawer';
 import { useHandTracking } from '@/features/ar/hooks/useHandTracking';
 import {
   drawArString,
@@ -45,21 +54,36 @@ export function ArStringsPage() {
   const lerpColorRef = useRef({ r: 0, g: 229, b: 255 });
   const wavePhaseRef = useRef(0);
   const waveDegreeRef = useRef(0);
+  const pointerDownRef = useRef(false);
+  const prevPointerRef = useRef<{ x: number; y: number; ts: number } | null>(null);
+  const lastBendFlashRef = useRef(0);
+  const isStretchingRef = useRef(false);
+  const guideSongRef = useRef<RealSongPreset | null>(null);
+  const guideStepIdxRef = useRef(0);
 
   const [sustain, setSustain] = useState(false);
   const [thickness, setThickness] = useState(4);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [stringCount, setStringCount] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
-  const [showGuides, setShowGuides] = useState(true);
+  const [showSongs, setShowSongs] = useState(false);
+  const [showGuides, setShowGuides] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 640 : true,
+  );
   const [isStretching, setIsStretching] = useState(false);
+  const [facingMode, setFacingMode] = useState<CameraFacingMode>('user');
+  const [activeSongId, setActiveSongId] = useState<string | null>(null);
+  const [songLayout, setSongLayout] = useState<StringPresetLayout>('horizontal');
+  const [guideEnabled, setGuideEnabled] = useState(true);
 
   const sustainRef = useRef(sustain);
   const thicknessRef = useRef(thickness);
   const showSkeletonRef = useRef(showSkeleton);
+  const guideEnabledRef = useRef(guideEnabled);
   sustainRef.current = sustain;
   thicknessRef.current = thickness;
   showSkeletonRef.current = showSkeleton;
+  guideEnabledRef.current = guideEnabled;
 
   const master = useStudioStore((s) => s.master);
   const instrumentMode = useStudioStore((s) => s.instrumentMode);
@@ -68,41 +92,80 @@ export function ArStringsPage() {
   const setInstrumentMode = useStudioStore((s) => s.setInstrumentMode);
   const setAmbienceType = useStudioStore((s) => s.setAmbienceType);
 
+  const advanceGuideIfMatched = useCallback((plucked: AirString) => {
+    const song = guideSongRef.current;
+    if (!song || !guideEnabledRef.current || song.steps.length === 0) return;
+    const step = song.steps[guideStepIdxRef.current % song.steps.length];
+    if (!step) return;
+    const ratio = Math.abs(Math.log2(Math.max(20, plucked.baseFrequency) / Math.max(20, step.frequency)));
+    if (ratio < 0.08) {
+      guideStepIdxRef.current = (guideStepIdxRef.current + 1) % song.steps.length;
+    }
+  }, []);
+
+  const dispatchEngineEvent = useCallback(
+    (ev: ArStringsEvent) => {
+      const st = useStudioStore.getState();
+      if (ev.type === 'created' || ev.type === 'plucked') {
+        const mode: InstrumentMode = st.instrumentMode === 'drums' ? 'strings' : st.instrumentMode;
+        sharedAudioEngine.playInstrumentNote(mode, st.synthStyle, {
+          stringId: ev.string.id,
+          frequency: ev.string.frequency,
+          velocity: ev.velocity,
+          duration: sustainRef.current ? 8.5 : 3.4,
+          damping: Math.min(0.8, 0.18 + (thicknessRef.current / 10) * 0.45),
+          volume: st.master.volume,
+        });
+        flashRef.current = {
+          label: ev.string.noteLabel,
+          sub: `${Math.round(ev.string.frequency)} Hz · ${mode}`,
+          color: ev.string.color,
+          life: 1,
+        };
+        const semi = Math.round(12 * Math.log2(Math.max(20, ev.string.frequency) / 130.81));
+        waveDegreeRef.current = ((semi % 7) + 7) % 7;
+        if (ev.type === 'created') setStringCount(engineRef.current.getStrings().length);
+        else advanceGuideIfMatched(ev.string);
+      } else if (ev.type === 'bent') {
+        sharedAudioEngine.bendString(ev.string.id, ev.semitones);
+        const now = performance.now();
+        if (now - lastBendFlashRef.current > 80) {
+          lastBendFlashRef.current = now;
+          const sign = ev.semitones >= 0 ? '+' : '';
+          flashRef.current = {
+            label: ev.string.noteLabel,
+            sub: `Bend ${sign}${ev.semitones.toFixed(1)} st · ${Math.round(ev.string.frequency)} Hz`,
+            color: ev.string.color,
+            life: 0.75,
+          };
+        }
+      } else if (ev.type === 'muted') {
+        sharedAudioEngine.muteString(ev.stringId, 0.92);
+      }
+    },
+    [advanceGuideIfMatched],
+  );
+
   const { handsRef, status } = useHandTracking({
     videoRef,
+    facingMode,
     onHands: (hands, timestampMs) => {
       const st = useStudioStore.getState();
       const events = engineRef.current.processHands(hands, timestampMs, st.master.snapScale);
       for (const ev of events) {
-        if (ev.type === 'created' || ev.type === 'plucked') {
-          const mode: InstrumentMode = st.instrumentMode === 'drums' ? 'strings' : st.instrumentMode;
-          sharedAudioEngine.playInstrumentNote(mode, st.synthStyle, {
-            stringId: ev.string.id,
-            frequency: ev.string.frequency,
-            velocity: ev.velocity,
-            duration: sustainRef.current ? 8.5 : 3.4,
-            damping: Math.min(0.8, 0.18 + (thicknessRef.current / 10) * 0.45),
-            volume: st.master.volume,
-          });
-          flashRef.current = {
-            label: ev.string.noteLabel,
-            sub: `${Math.round(ev.string.frequency)} Hz · ${mode}`,
-            color: ev.string.color,
-            life: 1,
-          };
-          // Map plucked frequency pitch to a neon degree color for the ribbon waveform
-          const semi = Math.round(12 * Math.log2(Math.max(20, ev.string.frequency) / 130.81));
-          waveDegreeRef.current = ((semi % 7) + 7) % 7;
-          if (ev.type === 'created') setStringCount(engineRef.current.getStrings().length);
-        } else if (ev.type === 'muted') {
-          sharedAudioEngine.muteString(ev.stringId, 0.92);
-        }
+        dispatchEngineEvent(ev);
+      }
+      const nextStretching = engineRef.current.isStretchingActive();
+      if (isStretchingRef.current !== nextStretching) {
+        isStretchingRef.current = nextStretching;
+        setIsStretching(nextStretching);
       }
     },
   });
 
   useEffect(() => {
     sharedAudioEngine.unlockSync(useStudioStore.getState().master);
+    sharedAudioEngine.preloadPianoSamples();
     let rafId = 0;
     let lastTs = performance.now();
 
@@ -138,15 +201,30 @@ export function ArStringsPage() {
             y: tf.offsetY + ny * tf.drawH,
           });
 
+          const guideSong = guideSongRef.current;
+          const nextGuideFreq =
+            guideSong && guideEnabledRef.current && guideSong.steps.length > 0
+              ? guideSong.steps[guideStepIdxRef.current % guideSong.steps.length]?.frequency ?? null
+              : null;
+          const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
+
           for (const s of engineRef.current.getStrings()) {
             const p1 = toPx(s.x1, s.y1);
             const p2 = toPx(s.x2, s.y2);
-            drawArString(ctx, p1.x, p1.y, p2.x, p2.y, s.color, s.noteLabel, s.energy, s.phase, thicknessRef.current);
+            const isGuideTarget =
+              nextGuideFreq !== null &&
+              Math.abs(Math.log2(Math.max(20, s.baseFrequency) / Math.max(20, nextGuideFreq))) < 0.08;
+            const label =
+              Math.abs(s.bendSemitones) > 0.15
+                ? `${s.noteLabel} ${s.bendSemitones > 0 ? '+' : ''}${s.bendSemitones.toFixed(1)}`
+                : isGuideTarget
+                  ? `▶ ${s.noteLabel}`
+                  : s.noteLabel;
+            const energy = isGuideTarget ? Math.max(s.energy, 0.32 + pulse * 0.38) : s.energy;
+            drawArString(ctx, p1.x, p1.y, p2.x, p2.y, s.color, label, energy, s.phase, thicknessRef.current);
           }
 
           const preview = engineRef.current.getPreview();
-          const stretchingNow = Boolean(preview);
-          setIsStretching((prev) => (prev === stretchingNow ? prev : stretchingNow));
           if (preview) {
             const p1 = toPx(preview.x1, preview.y1);
             const p2 = toPx(preview.x2, preview.y2);
@@ -226,7 +304,82 @@ export function ArStringsPage() {
   const clearAll = () => {
     engineRef.current.clear();
     sharedAudioEngine.stopAllDrones();
+    guideSongRef.current = null;
+    guideStepIdxRef.current = 0;
+    setActiveSongId(null);
     setStringCount(0);
+  };
+
+  const handleLoadSong = (song: RealSongPreset, layout: StringPresetLayout) => {
+    sharedAudioEngine.unlockSync(useStudioStore.getState().master);
+    sharedAudioEngine.preloadPianoSamples();
+    setInstrumentMode('piano');
+    const created = engineRef.current.loadPresetStrings(song.stringFrequencies, performance.now(), {
+      layout,
+      replace: true,
+    });
+    guideSongRef.current = song;
+    guideStepIdxRef.current = 0;
+    setActiveSongId(song.id);
+    setStringCount(created.length);
+    setShowSongs(false);
+    toast.success(`${created.length} cordas criadas para ${song.name}`);
+  };
+
+  const handleChangeLayout = (next: StringPresetLayout) => {
+    setSongLayout(next);
+    if (guideSongRef.current) {
+      const created = engineRef.current.loadPresetStrings(
+        guideSongRef.current.stringFrequencies,
+        performance.now(),
+        { layout: next, replace: true },
+      );
+      setStringCount(created.length);
+    }
+  };
+
+  const toNormalizedPointer = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    const video = videoRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const tf = computeObjectCoverTransform(
+      video?.videoWidth || 640,
+      video?.videoHeight || 480,
+      Math.max(100, rect.width),
+      Math.max(100, rect.height),
+    );
+    return {
+      x: (clientX - rect.left - tf.offsetX) / Math.max(1, tf.drawW),
+      y: (clientY - rect.top - tf.offsetY) / Math.max(1, tf.drawH),
+    };
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pt = toNormalizedPointer(e.clientX, e.clientY);
+    if (!pt) return;
+    sharedAudioEngine.unlockSync(useStudioStore.getState().master);
+    pointerDownRef.current = true;
+    const now = performance.now();
+    prevPointerRef.current = { x: pt.x, y: pt.y, ts: now };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const ev = engineRef.current.pluckAtPoint(pt.x, pt.y, 0.88, now);
+    if (ev) dispatchEngineEvent(ev);
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!pointerDownRef.current || !prevPointerRef.current) return;
+    const pt = toNormalizedPointer(e.clientX, e.clientY);
+    if (!pt) return;
+    const curr = { x: pt.x, y: pt.y, ts: performance.now() };
+    const events = engineRef.current.handlePointerSwipe(prevPointerRef.current, curr);
+    prevPointerRef.current = curr;
+    for (const ev of events) dispatchEngineEvent(ev);
+  };
+
+  const handleCanvasPointerUp = () => {
+    pointerDownRef.current = false;
+    prevPointerRef.current = null;
   };
 
   return (
@@ -239,11 +392,34 @@ export function ArStringsPage() {
       extraActions={
         <>
           <Button
+            variant={showSongs ? 'glow' : 'outline'}
+            size="icon-sm"
+            onClick={() => {
+              setShowSongs((v) => !v);
+              setShowSettings(false);
+            }}
+            aria-label="Criar cordas de músicas famosas"
+            title="Criar cordas automáticas (ex: Kanye West – Runaway)"
+          >
+            <Music2 />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
+            aria-label="Trocar câmera"
+            title="Alternar câmera frontal/traseira"
+            className="sm:hidden"
+          >
+            <SwitchCamera />
+          </Button>
+          <Button
             variant="outline"
             size="icon-sm"
             onClick={() => setShowGuides((v) => !v)}
             aria-label={showGuides ? 'Ocultar guia de gestos' : 'Mostrar guia de gestos'}
             title="Mostrar/ocultar guia de gestos"
+            className="hidden sm:inline-flex"
           >
             {showGuides ? <Eye /> : <EyeOff />}
           </Button>
@@ -259,7 +435,10 @@ export function ArStringsPage() {
           <Button
             variant={showSettings ? 'secondary' : 'outline'}
             size="icon-sm"
-            onClick={() => setShowSettings((v) => !v)}
+            onClick={() => {
+              setShowSettings((v) => !v);
+              setShowSongs(false);
+            }}
             aria-label="Configurações de Cordas AR"
             title="Configurações (Instrumento, escala, sustain, espessura)"
           >
@@ -268,8 +447,34 @@ export function ArStringsPage() {
         </>
       }
     >
-      <video ref={videoRef} playsInline muted className="h-full w-full -scale-x-100 object-cover" />
-      <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        className={cn(
+          'h-full w-full object-cover',
+          facingMode === 'user' && '-scale-x-100',
+        )}
+      />
+      <canvas
+        ref={canvasRef}
+        onPointerDown={handleCanvasPointerDown}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerUp={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerUp}
+        className="absolute inset-0 h-full w-full touch-none"
+      />
+
+      <SongStringsDrawer
+        visible={showSongs}
+        activeSongId={activeSongId}
+        layout={songLayout}
+        guideEnabled={guideEnabled}
+        onChangeLayout={handleChangeLayout}
+        onToggleGuide={() => setGuideEnabled((v) => !v)}
+        onLoadSong={handleLoadSong}
+        onClose={() => setShowSongs(false)}
+      />
 
       {/* Reusable, draggable Gesture Guide (desktop & mobile) */}
       <GestureGuidePanel
@@ -280,21 +485,27 @@ export function ArStringsPage() {
         steps={[
           {
             id: 'pinch',
-            label: '1. Pinça (2 mãos)',
-            description: 'Junte polegar e indicador nas duas mãos, afaste para esticar e solte para criar.',
+            label: '1. Pinça de 3 dedos',
+            description: 'Junte polegar, indicador e médio nas duas mãos. Afaste e solte para criar a corda.',
             accent: '#00e5ff',
             active: isStretching,
           },
           {
+            id: 'bend',
+            label: '2. Esticar (Bend)',
+            description: 'Estique uma corda enquanto ela soa para dobrar a afinação em tempo real.',
+            accent: '#c84bff',
+          },
+          {
             id: 'pluck',
-            label: '2. Tocar',
-            description: 'Passe o dedo indicador cruzando a corda neon.',
+            label: '3. Tocar ou Deslizar',
+            description: 'Cruze a corda com o dedo (câmera ou toque na tela). Mais velocidade = mais volume.',
             accent: '#00f59b',
           },
           {
-            id: 'mute',
-            label: '3. Abafar',
-            description: 'Abra a palma da mão sobre a corda.',
+            id: 'songs',
+            label: '4. Músicas Prontas',
+            description: 'Abra o ícone ♪ para criar cordas de Runaway, Interstellar e clássicos.',
             accent: '#ffbe0b',
           },
         ]}
@@ -417,6 +628,17 @@ export function ArStringsPage() {
         leftTitle="Mão Esquerda"
         rightTitle="Mão Direita"
         leftItems={[
+          {
+            id: 'songs',
+            label: 'Músicas',
+            value: activeSongId ? 'Ativa' : 'Abrir',
+            accent: '#ff2b6b',
+            active: showSongs,
+            onSelect: () => {
+              setShowSongs((v) => !v);
+              setShowSettings(false);
+            },
+          },
           {
             id: 'sustain',
             label: 'Sustain',

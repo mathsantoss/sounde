@@ -17,6 +17,7 @@ import {
   Play,
   RotateCcw,
   Share2,
+  Sparkles,
   Square,
   Volume2,
   Waves,
@@ -181,6 +182,18 @@ export function TopBar({
             asChild
             className="border-fuchsia-400/35 bg-fuchsia-500/12 text-fuchsia-200 hover:bg-fuchsia-500/22"
           >
+            <Link to="/prism" title="Prism Synth: Voice Lines e Progressões de Acordes">
+              <Sparkles data-icon="inline-start" />
+              <span>Prism</span>
+            </Link>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            asChild
+            className="border-fuchsia-400/35 bg-fuchsia-500/12 text-fuchsia-200 hover:bg-fuchsia-500/22"
+          >
             <Link to="/gestos" title="Estúdio de Gestos (Cordas, Synth e Bateria)">
               <Camera data-icon="inline-start" />
               <span>Gestos</span>
@@ -328,6 +341,13 @@ export function TopBar({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="grid grid-cols-2 gap-2">
+              <Link
+                to="/prism"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-fuchsia-400/35 bg-fuchsia-500/15 px-3 text-xs font-semibold text-fuchsia-100"
+              >
+                <Sparkles className="size-4" /> Prism Synth
+              </Link>
               <Link
                 to="/gestos"
                 onClick={() => setMobileMenuOpen(false)}

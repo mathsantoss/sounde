@@ -1,6 +1,11 @@
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import { HandLandmarkSmoother } from './oneEuroFilter.js';
-import { PinchStateMachine, isOpenPalm, landmarkDistance } from './pinchStateMachine.js';
+import {
+  PinchStateMachine,
+  isOpenPalm,
+  landmarkDistance,
+  measureThreeFingerPinch,
+} from './pinchStateMachine.js';
 
 // Match the installed @mediapipe/tasks-vision version to avoid WASM/JS mismatch
 const WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -11,9 +16,10 @@ const MIN_HANDEDNESS_SCORE = 0.65;
 const MIN_PALM_SCALE = 0.045;
 const MAX_PALM_SCALE = 0.55;
 const MIN_PERSISTENCE_FRAMES = 3;
-const DETECT_INTERVAL_MS = 20; // ~50 fps for snappy pinch & fast musical gestures
+const DETECT_INTERVAL_MS = 33; // ~30 fps for silky 60 fps canvas rendering and cooler mobile devices
 
 export type FingerName = 'thumb' | 'index' | 'middle' | 'ring' | 'pinky';
+export type CameraFacingMode = 'user' | 'environment';
 
 export interface TrackingHandSnapshot {
   landmarks: Array<{ x: number; y: number; z: number }>;
@@ -26,6 +32,11 @@ export interface TrackingHandSnapshot {
   pinching: boolean;
   justPinched: boolean;
   justReleased: boolean;
+  pinchFingers: {
+    thumbIndex: boolean;
+    thumbMiddle: boolean;
+    threeFinger: boolean;
+  };
   openPalm: boolean;
   indexTip: { x: number; y: number };
   wristY: number;
@@ -95,11 +106,17 @@ export interface TrackingCallbacks {
   onHands?: (hands: TrackingHandSnapshot[], timestampMs: number) => void;
 }
 
+export interface TrackingStartOptions {
+  facingMode?: CameraFacingMode;
+}
+
 /**
  * Decoupled MediaPipe Hand Landmarker controller.
  * Runs outside ES Module Workers (fixing "ModuleFactory not set."),
  * displays the live webcam stream immediately before WASM finishes loading,
+ * uses dropout-resilient 3-finger pinch (thumb + index + middle),
  * throttles inference to ~30 fps for silky 60 fps neon Canvas rendering,
+ * supports front/rear mobile camera switching,
  * and automatically falls back from GPU -> CPU delegate.
  */
 export class HandTrackingController {
@@ -110,6 +127,7 @@ export class HandTrackingController {
   private rafId: number | null = null;
   private running = false;
   private lastDetectMs = 0;
+  private facingMode: CameraFacingMode = 'user';
   private callbacks: TrackingCallbacks;
 
   // Keyed by handedness so brief single-hand dropouts never swap filter/pinch state
@@ -117,10 +135,10 @@ export class HandTrackingController {
     Left: new HandLandmarkSmoother(1.6, 0.055),
     Right: new HandLandmarkSmoother(1.6, 0.055),
   };
-  // Scale-normalized pinch thresholds (distance / palmScale) work at any camera distance
+  // Scale-normalized 3-finger pinch thresholds (distance / palmScale) work at any camera distance
   private pinches: Record<'Left' | 'Right', PinchStateMachine> = {
-    Left: new PinchStateMachine({ closeThreshold: 0.34, releaseThreshold: 0.5, cooldownMs: 220 }),
-    Right: new PinchStateMachine({ closeThreshold: 0.34, releaseThreshold: 0.5, cooldownMs: 220 }),
+    Left: new PinchStateMachine({ closeThreshold: 0.36, releaseThreshold: 0.56, cooldownMs: 200 }),
+    Right: new PinchStateMachine({ closeThreshold: 0.36, releaseThreshold: 0.56, cooldownMs: 200 }),
   };
   // Require consecutive valid frames before emitting a hand to kill face/shadow ghosts
   private persistence: Record<'Left' | 'Right', number> = { Left: 0, Right: 0 };
@@ -129,7 +147,12 @@ export class HandTrackingController {
     this.callbacks = callbacks;
   }
 
-  async start(): Promise<void> {
+  getFacingMode(): CameraFacingMode {
+    return this.facingMode;
+  }
+
+  async start(options?: TrackingStartOptions): Promise<void> {
+    if (options?.facingMode) this.facingMode = options.facingMode;
     if (this.running) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       this.callbacks.onStatus?.({
@@ -150,7 +173,7 @@ export class HandTrackingController {
         video: {
           width: { ideal: 640 },
           height: { ideal: 480 },
-          facingMode: 'user',
+          facingMode: this.facingMode,
         },
         audio: false,
       });
@@ -293,10 +316,9 @@ export class HandTrackingController {
 
             const extendedFingers = detectExtendedFingers(smoothed, handedness);
             const tiltAngle = computeWristTilt(smoothed, handedness);
-            const thumbTip = smoothed[4];
             const indexTip = smoothed[8];
-            const normalizedPinchDist = landmarkDistance(thumbTip, indexTip) / palmScale;
-            const p = this.pinches[handedness].update(normalizedPinchDist, now);
+            const pinchMetric = measureThreeFingerPinch(smoothed, palmScale, 0.44);
+            const p = this.pinches[handedness].update(pinchMetric.distance, now);
 
             snapshots.push({
               landmarks: smoothed,
@@ -309,6 +331,11 @@ export class HandTrackingController {
               pinching: p.pinching,
               justPinched: p.justPinched,
               justReleased: p.justReleased,
+              pinchFingers: {
+                thumbIndex: pinchMetric.thumbIndexActive,
+                thumbMiddle: pinchMetric.thumbMiddleActive,
+                threeFinger: pinchMetric.threeFinger,
+              },
               openPalm: isOpenPalm(smoothed),
               indexTip: { x: indexTip.x, y: indexTip.y },
               wristY: smoothed[0]?.y ?? 0.5,

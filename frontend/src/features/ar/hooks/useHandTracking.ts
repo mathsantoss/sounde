@@ -1,16 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   HandTrackingController,
+  type CameraFacingMode,
   type TrackingHandSnapshot,
   type TrackingStatus,
 } from '@sounde/ar-engine';
 
 export interface UseHandTrackingOptions {
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  facingMode?: CameraFacingMode;
   onHands: (hands: TrackingHandSnapshot[], timestampMs: number) => void;
 }
 
-export function useHandTracking({ videoRef, onHands }: UseHandTrackingOptions) {
+export function useHandTracking({
+  videoRef,
+  facingMode = 'user',
+  onHands,
+}: UseHandTrackingOptions) {
   const handsRef = useRef<TrackingHandSnapshot[]>([]);
   const onHandsRef = useRef(onHands);
   onHandsRef.current = onHands;
@@ -38,13 +44,13 @@ export function useHandTracking({ videoRef, onHands }: UseHandTrackingOptions) {
       },
     });
 
-    void tracker.start();
+    void tracker.start({ facingMode });
 
     return () => {
       tracker.stop();
       handsRef.current = [];
     };
-  }, [videoRef]);
+  }, [videoRef, facingMode]);
 
   return { handsRef, status };
 }

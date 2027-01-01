@@ -18,11 +18,11 @@ const buttonVariants = cva(
         glow: 'border border-cyan-400/35 bg-cyan-400/12 text-cyan-200 hover:bg-cyan-400/22',
       },
       size: {
-        default: 'h-9 px-3',
-        sm: 'h-8 rounded-md px-2.5 text-[11px]',
+        default: 'h-9 px-3 [@media(pointer:coarse)]:min-h-[44px]',
+        sm: 'h-8 rounded-md px-2.5 text-[11px] [@media(pointer:coarse)]:min-h-[40px]',
         lg: 'h-11 rounded-xl px-4 text-sm',
-        icon: 'size-9',
-        'icon-sm': 'size-8',
+        icon: 'size-9 [@media(pointer:coarse)]:size-11',
+        'icon-sm': 'size-8 [@media(pointer:coarse)]:size-10',
       },
     },
     defaultVariants: {

@@ -64,7 +64,7 @@ export function ArPageShell({
           ))}
         </nav>
 
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto max-w-[68vw] sm:max-w-none sm:gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <Badge
             variant={delegate ? 'success' : 'outline'}
             className="hidden min-w-[44px] justify-center font-mono-tech sm:inline-flex"
@@ -79,13 +79,13 @@ export function ArPageShell({
         {children}
 
         {phase === 'loading-model' && !error ? (
-          <div className="pointer-events-none absolute left-3 bottom-20 z-20 rounded-full border border-cyan-400/40 bg-black/75 px-3 py-1 font-mono-tech text-[11px] text-cyan-200 backdrop-blur-sm lg:bottom-14">
+          <div className="pointer-events-none absolute left-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-20 rounded-full border border-cyan-400/40 bg-black/75 px-3 py-1 font-mono-tech text-[11px] text-cyan-200 backdrop-blur-sm lg:bottom-14">
             Carregando tracking de mãos...
           </div>
         ) : null}
 
         {error ? (
-          <div className="absolute inset-x-4 bottom-24 z-30 rounded-xl border border-rose-400/40 bg-black/85 p-3 text-center backdrop-blur-sm sm:inset-x-auto sm:left-4 sm:max-w-md sm:text-left lg:bottom-14">
+          <div className="absolute inset-x-4 bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] z-30 rounded-xl border border-rose-400/40 bg-black/85 p-3 text-center backdrop-blur-sm sm:inset-x-auto sm:left-4 sm:max-w-md sm:text-left lg:bottom-14">
             <p className="text-xs font-semibold text-rose-300">{error}</p>
           </div>
         ) : null}

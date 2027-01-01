@@ -27,6 +27,9 @@ const SoundLabPage = lazy(() =>
 const ComposerPage = lazy(() =>
   import('@/pages/ComposerPage').then((m) => ({ default: m.ComposerPage })),
 );
+const PrismSynthPage = lazy(() =>
+  import('@/pages/PrismSynthPage').then((m) => ({ default: m.PrismSynthPage })),
+);
 
 function RouteFallback() {
   return (
@@ -46,6 +49,7 @@ export default function App() {
           <Route path="/cenas" element={<ScenesPage />} />
           <Route path="/lab" element={<SoundLabPage />} />
           <Route path="/composer" element={<ComposerPage />} />
+          <Route path="/prism" element={<PrismSynthPage />} />
 
           {/* Clean primary routes: /gestos/* */}
           <Route path="/gestos" element={<ArHubPage />} />

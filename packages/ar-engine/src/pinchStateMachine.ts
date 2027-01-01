@@ -136,6 +136,85 @@ export function getPinchMidpoint(
   };
 }
 
+export interface ThreeFingerPinchResult {
+  distance: number;
+  thumbIndexDist: number;
+  thumbMiddleDist: number;
+  thumbIndexActive: boolean;
+  thumbMiddleActive: boolean;
+  threeFinger: boolean;
+}
+
+/**
+ * Computes a dropout-resilient 3-finger pinch metric using thumb (4),
+ * index (8), and middle (12) tips normalized by palm scale.
+ * Holding with three fingers means a single index or middle tracking slip
+ * does not drop an active string.
+ */
+export function measureThreeFingerPinch(
+  landmarks: Array<{ x: number; y: number }>,
+  palmScale: number,
+  activeThreshold = 0.42,
+): ThreeFingerPinchResult {
+  const safeScale = Math.max(0.01, palmScale);
+  if (landmarks.length < 13) {
+    const d = landmarks.length >= 9 ? landmarkDistance(landmarks[4], landmarks[8]) / safeScale : 99;
+    return {
+      distance: d,
+      thumbIndexDist: d,
+      thumbMiddleDist: 99,
+      thumbIndexActive: d < activeThreshold,
+      thumbMiddleActive: false,
+      threeFinger: false,
+    };
+  }
+
+  const thumb = landmarks[4];
+  const index = landmarks[8];
+  const middle = landmarks[12];
+  const ti = landmarkDistance(thumb, index) / safeScale;
+  const tm = landmarkDistance(thumb, middle) / safeScale;
+  const thumbIndexActive = ti < activeThreshold;
+  const thumbMiddleActive = tm < activeThreshold;
+
+  // Use the minimum of thumb-index and thumb-middle so one finger slipping stays held
+  const distance = Math.min(ti, tm);
+  return {
+    distance,
+    thumbIndexDist: ti,
+    thumbMiddleDist: tm,
+    thumbIndexActive,
+    thumbMiddleActive,
+    threeFinger: thumbIndexActive && thumbMiddleActive,
+  };
+}
+
+/** Centroid of thumb (4), index (8), and middle (12) tips when clustered. */
+export function getThreeFingerPinchMidpoint(
+  landmarks: Array<{ x: number; y: number }>,
+  palmScale?: number,
+): { x: number; y: number } {
+  if (landmarks.length < 13) return getPinchMidpoint(landmarks);
+  const thumb = landmarks[4];
+  const index = landmarks[8];
+  const middle = landmarks[12];
+  const scale = palmScale && palmScale > 0.01 ? palmScale : landmarkDistance(landmarks[0], landmarks[9]);
+  const ti = landmarkDistance(thumb, index) / Math.max(0.01, scale);
+  const tm = landmarkDistance(thumb, middle) / Math.max(0.01, scale);
+
+  // If one finger drifted far away during a slip, anchor to the tighter pair
+  if (ti > tm * 1.65 && tm < 0.55) {
+    return { x: (thumb.x + middle.x) * 0.5, y: (thumb.y + middle.y) * 0.5 };
+  }
+  if (tm > ti * 1.65 && ti < 0.55) {
+    return { x: (thumb.x + index.x) * 0.5, y: (thumb.y + index.y) * 0.5 };
+  }
+  return {
+    x: (thumb.x + index.x + middle.x) / 3,
+    y: (thumb.y + index.y + middle.y) / 3,
+  };
+}
+
 /** Tracks hold duration for dwell gestures (fist clear, peace menu toggle, hover button select). */
 export class DwellTimer {
   private startMs: number | null = null;

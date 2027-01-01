@@ -4,6 +4,7 @@ import { DroneManager } from './droneManager.js';
 import { DrumEngine } from './drumEngine.js';
 import { KarplusFallbackCache } from './karplusFallback.js';
 import { MasterBus } from './masterBus.js';
+import { PianoSampleEngine } from './pianoSampleEngine.js';
 import { SustainedChordSynth, type SustainedChordOptions } from './sustainedChordSynth.js';
 
 export type { AmbienceType };
@@ -58,6 +59,7 @@ export class AudioEngine {
   private readonly droneManager = new DroneManager();
   private readonly drumEngine = new DrumEngine();
   private readonly karplusFallback = new KarplusFallbackCache();
+  private readonly pianoSampler = new PianoSampleEngine();
   private readonly sustainedSynth = new SustainedChordSynth();
 
   private workletNode: AudioWorkletNode | null = null;
@@ -429,9 +431,13 @@ export class AudioEngine {
     panner.pan.value = string.pan;
     panner.connect(input);
 
+    const isSubBass = string.frequency < 110;
     const masterStrGain = ctx.createGain();
     masterStrGain.gain.setValueAtTime(0.0001, now);
-    masterStrGain.gain.linearRampToValueAtTime(Math.min(0.7, string.volume * velocity * 0.34), now + 0.008);
+    masterStrGain.gain.linearRampToValueAtTime(
+      Math.min(0.82, string.volume * velocity * (isSubBass ? 0.56 : 0.34)),
+      now + 0.008,
+    );
     masterStrGain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
     masterStrGain.connect(panner);
 
@@ -444,7 +450,8 @@ export class AudioEngine {
       osc.type = i === 0 ? 'sine' : 'triangle';
       osc.frequency.setValueAtTime(freq, now);
       const pGain = ctx.createGain();
-      const partialAmp = i === 0 ? 1 : string.harmonics / Math.pow(ratio, 1.32);
+      const baseHarm = isSubBass ? Math.max(0.75, string.harmonics) : string.harmonics;
+      const partialAmp = i === 0 ? 1 : baseHarm / Math.pow(ratio, isSubBass ? 0.95 : 1.32);
       pGain.gain.setValueAtTime(Math.max(0.0001, partialAmp * 0.65), now);
       pGain.gain.exponentialRampToValueAtTime(
         0.0001,
@@ -480,9 +487,11 @@ export class AudioEngine {
       now + duration * 0.75,
     );
 
+    const isSubBass = string.frequency < 110;
+    const peakGain = Math.min(0.88, string.volume * velocity * (isSubBass ? 0.56 : 0.36));
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(Math.min(0.85, string.volume * velocity * 0.36), now + 0.007);
+    gain.gain.linearRampToValueAtTime(peakGain, now + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
 
     const panner = ctx.createStereoPanner();
@@ -493,7 +502,30 @@ export class AudioEngine {
     gain.connect(panner);
     panner.connect(input);
 
-    if (string.harmonics > 0.12 && string.frequency * 2 < ctx.sampleRate / 2.2) {
+    // Psychoacoustic "missing fundamental" harmonics for sub-bass/bass strings (< 110 Hz)
+    // so Sub C1 (32.7 Hz) and low bass are clearly audible on phone & laptop speakers.
+    if (isSubBass) {
+      const subHarmonics: Array<{ ratio: number; level: number; type: OscillatorType }> = [
+        { ratio: 2, level: 0.58, type: 'triangle' },
+        { ratio: 3, level: 0.36, type: 'sine' },
+        { ratio: 4, level: 0.24, type: 'sine' },
+        { ratio: 5, level: 0.12, type: 'sine' },
+      ];
+      for (const h of subHarmonics) {
+        const hf = string.frequency * h.ratio;
+        if (hf >= ctx.sampleRate / 2.2) break;
+        const hOsc = ctx.createOscillator();
+        hOsc.type = h.type;
+        hOsc.frequency.setValueAtTime(hf, now);
+        const hGain = ctx.createGain();
+        hGain.gain.setValueAtTime(h.level * Math.max(0.45, string.harmonics), now);
+        hGain.gain.exponentialRampToValueAtTime(0.0001, now + Math.max(0.28, duration / (1 + (h.ratio - 1) * 0.35)));
+        hOsc.connect(hGain);
+        hGain.connect(filter);
+        hOsc.start(now);
+        hOsc.stop(now + duration + 0.04);
+      }
+    } else if (string.harmonics > 0.12 && string.frequency * 2 < ctx.sampleRate / 2.2) {
       const overtone = ctx.createOscillator();
       overtone.type = 'sine';
       overtone.frequency.setValueAtTime(string.frequency * 2, now);
@@ -810,11 +842,24 @@ export class AudioEngine {
       return;
     }
     if (mode === 'piano') {
+      const input = this.getInputNode();
+      const targetFreq = Math.min(20000, Math.max(20, opts.frequency * this.pitchFactor()));
+      if (this.ctx && input) {
+        const playedSample = this.pianoSampler.play(this.ctx, input, {
+          stringId: opts.stringId ?? 'piano',
+          frequency: targetFreq,
+          velocity: opts.velocity ?? 0.85,
+          duration: opts.duration ?? 3.6,
+          volume: opts.volume ?? 0.78,
+          pan: opts.pan ?? 0,
+        });
+        if (playedSample) return;
+      }
       this.playHarmonicPluck(
         {
           id: opts.stringId ?? 'piano',
           label: 'piano',
-          frequency: Math.min(20000, Math.max(20, opts.frequency * this.pitchFactor())),
+          frequency: targetFreq,
           lengthRatio: 0.7,
           thickness: 2.5,
           waveform: 'harmonic',
@@ -867,12 +912,22 @@ export class AudioEngine {
     if (this.workletReady && this.workletNode) {
       this.workletNode.port.postMessage({ type: 'mute', stringId, amount });
     }
+    if (this.ctx) {
+      this.pianoSampler.mute(this.ctx, stringId, amount);
+    }
   }
 
   bendString(stringId: string, semitones: number): void {
     if (this.workletReady && this.workletNode) {
       this.workletNode.port.postMessage({ type: 'bend', stringId, semitones });
     }
+    if (this.ctx) {
+      this.pianoSampler.bend(this.ctx, stringId, semitones);
+    }
+  }
+
+  preloadPianoSamples(): void {
+    if (this.ctx) this.pianoSampler.preload(this.ctx);
   }
 
   setAmbience(type: AmbienceType, volume = 0.14): void {
@@ -894,6 +949,7 @@ export class AudioEngine {
     if (this.workletReady && this.workletNode) {
       this.workletNode.port.postMessage({ type: 'stopAll' });
     }
+    this.pianoSampler.stopAll(this.ctx);
     this.droneManager.stopAll(this.ctx);
     this.sustainedSynth.releaseAll(this.ctx, 0.14);
   }

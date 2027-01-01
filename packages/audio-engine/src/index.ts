@@ -5,6 +5,7 @@ export { DroneManager } from './droneManager.js';
 export { DrumEngine } from './drumEngine.js';
 export { KarplusFallbackCache } from './karplusFallback.js';
 export { MasterBus } from './masterBus.js';
+export { PianoSampleEngine } from './pianoSampleEngine.js';
 export {
   GESTURE_TIMBRE_OPTIONS,
   SustainedChordSynth,

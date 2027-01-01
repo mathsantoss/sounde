@@ -1,6 +1,8 @@
 export {
   HandTrackingController,
+  type CameraFacingMode,
   type TrackingHandSnapshot,
+  type TrackingStartOptions,
   type TrackingStatus,
   type TrackingCallbacks,
 } from './HandTrackingController.js';
@@ -8,10 +10,13 @@ export {
   DwellTimer,
   PinchStateMachine,
   getPinchMidpoint,
+  getThreeFingerPinchMidpoint,
   isFist,
   isOpenPalm,
   isPeaceSign,
   landmarkDistance,
+  measureThreeFingerPinch,
+  type ThreeFingerPinchResult,
 } from './pinchStateMachine.js';
 export { OneEuroFilter, HandLandmarkSmoother } from './oneEuroFilter.js';
 export {
@@ -25,6 +30,8 @@ export {
   type AirString,
   type AirStringPreview,
   type ArStringsEvent,
+  type PresetStringFrequency,
+  type StringPresetLayout,
 } from './modes/arStringsEngine.js';
 export {
   ArChordsEngine,
@@ -40,6 +47,7 @@ export {
   HandPresenceSmoother,
   KEY_ROOTS,
   ROMAN_DEGREES,
+  applyVoiceLeading,
   chordNoteCount,
   snapshotsToHandFrame,
   type ChordDisplayParts,

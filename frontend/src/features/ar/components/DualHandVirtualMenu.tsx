@@ -71,7 +71,7 @@ export function DualHandVirtualMenu({
       {/* Mobile Portrait Bottom Sheet Controls */}
       <div className="pointer-events-auto fixed inset-x-0 bottom-0 z-30 flex flex-col gap-1.5 bg-gradient-to-t from-black/90 via-black/70 to-transparent px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden">
         {mobileOpen !== 'none' ? (
-          <div className="flex flex-col gap-2 rounded-2xl border border-white/15 bg-[#090d1b]/95 p-3 backdrop-blur-md">
+          <div className="flex max-h-[45dvh] flex-col gap-2 overflow-y-auto overscroll-contain rounded-2xl border border-white/15 bg-[#090d1b]/95 p-3 backdrop-blur-md">
             <div className="grid grid-cols-2 gap-1.5">
               {(mobileOpen === 'left' ? leftItems : rightItems).map((item) => (
                 <MenuActionButton key={item.id} item={item} />
@@ -88,7 +88,7 @@ export function DualHandVirtualMenu({
             type="button"
             onClick={() => setMobileOpen((cur) => (cur === 'left' ? 'none' : 'left'))}
             className={cn(
-              'flex min-h-[42px] cursor-pointer items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors',
+              'flex min-h-[44px] cursor-pointer items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors active:scale-[0.98]',
               mobileOpen === 'left'
                 ? 'border-cyan-400/55 bg-cyan-400/20 text-cyan-100'
                 : 'border-white/15 bg-black/75 text-slate-200',
@@ -105,7 +105,7 @@ export function DualHandVirtualMenu({
             type="button"
             onClick={() => setMobileOpen((cur) => (cur === 'right' ? 'none' : 'right'))}
             className={cn(
-              'flex min-h-[42px] cursor-pointer items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors',
+              'flex min-h-[44px] cursor-pointer items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors active:scale-[0.98]',
               mobileOpen === 'right'
                 ? 'border-fuchsia-400/55 bg-fuchsia-400/20 text-fuchsia-100'
                 : 'border-white/15 bg-black/75 text-slate-200',
@@ -130,7 +130,7 @@ function MenuActionButton({ item }: { item: VirtualMenuItem }) {
       type="button"
       onClick={item.onSelect}
       className={cn(
-        'flex min-h-[40px] w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[11px] transition-[background-color,border-color,transform] duration-100 active:scale-[0.97]',
+        'flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[11px] transition-[background-color,border-color,transform] duration-100 active:scale-[0.97]',
         item.active
           ? 'border-white/35 bg-white/15 text-white'
           : 'border-white/10 bg-white/[0.04] text-slate-200 hover:bg-white/10',

@@ -4,7 +4,10 @@ import {
   DwellTimer,
   PinchStateMachine,
   getPinchMidpoint,
+  getThreeFingerPinchMidpoint,
+  measureThreeFingerPinch,
 } from './pinchStateMachine.js';
+import { REAL_SONGS } from '@sounde/shared';
 import {
   computeObjectCoverTransform,
   mapLandmarkToView,
@@ -146,4 +149,72 @@ test('applyVoiceLeading minimizes octave jumps and supports Dorian/Lydian/Harmon
   assert.equal(dorian.parts.roman, 'IV');
   const lydian = engine.buildChordForDegree(0, { quality: 'lydian' });
   assert.equal(lydian.parts.roman, 'I');
+});
+
+test('measureThreeFingerPinch holds when one finger slips out', () => {
+  const lm = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5 }));
+  lm[0] = { x: 0.5, y: 0.8 };
+  lm[9] = { x: 0.5, y: 0.6 }; // palmScale = 0.2
+  lm[4] = { x: 0.5, y: 0.5 }; // thumb
+  lm[8] = { x: 0.7, y: 0.5 }; // index slipped far (dist/scale = 1.0)
+  lm[12] = { x: 0.52, y: 0.5 }; // middle still pinched (dist/scale = 0.1)
+
+  const res = measureThreeFingerPinch(lm, 0.2, 0.42);
+  assert.equal(res.thumbIndexActive, false);
+  assert.equal(res.thumbMiddleActive, true);
+  assert.equal(res.threeFinger, false);
+  assert.ok(res.distance < 0.2, `Expected retained pinch distance, got ${res.distance}`);
+
+  const mid = getThreeFingerPinchMidpoint(lm, 0.2);
+  assert.ok(Math.abs(mid.x - 0.51) < 0.02, `Expected midpoint anchored to thumb+middle, got ${mid.x}`);
+});
+
+test('REAL_SONGS includes Kanye West Runaway with valid frequencies and steps', () => {
+  const runaway = REAL_SONGS.find((s) => s.id === 'kanye-runaway');
+  assert.ok(runaway, 'Expected kanye-runaway preset in REAL_SONGS');
+  assert.ok(runaway.composer.toLowerCase().includes('kanye'));
+  assert.ok(runaway.stringFrequencies.length >= 6);
+  assert.ok(runaway.steps.length >= 12);
+});
+
+test('ArStringsEngine loadPresetStrings creates unique IDs ordered lower=longer within safe bounds', () => {
+  const engine = new ArStringsEngine();
+  const runaway = REAL_SONGS.find((s) => s.id === 'kanye-runaway')!;
+  const created = engine.loadPresetStrings(runaway.stringFrequencies, 1000, {
+    layout: 'horizontal',
+    replace: true,
+  });
+
+  assert.equal(created.length, runaway.stringFrequencies.length);
+  const ids = new Set(created.map((s) => s.id));
+  assert.equal(ids.size, created.length, 'Expected unique string IDs');
+
+  const lowest = created[0];
+  const highest = created[created.length - 1];
+  assert.ok(lowest.frequency < highest.frequency);
+  assert.ok(lowest.baseLength > highest.baseLength, 'Lower pitch string must be longer');
+  for (const s of created) {
+    assert.ok(s.x1 >= 0.08 && s.x2 <= 0.92 && s.y1 >= 0.14 && s.y2 <= 0.76);
+  }
+});
+
+test('ArStringsEngine supports touch pluckAtPoint and swipe velocity mapping', () => {
+  const engine = new ArStringsEngine();
+  const created = engine.loadPresetStrings(
+    [
+      { label: 'A3', frequency: 220 },
+      { label: 'E5', frequency: 659.25 },
+    ],
+    1000,
+    { layout: 'horizontal' },
+  );
+  const target = created[0];
+  const hit = engine.pluckAtPoint((target.x1 + target.x2) * 0.5, target.y1, 0.9, 1200);
+  assert.equal(hit?.type, 'plucked');
+
+  const swiped = engine.handlePointerSwipe(
+    { x: 0.5, y: 0.1, ts: 1300 },
+    { x: 0.5, y: 0.9, ts: 1360 },
+  );
+  assert.ok(swiped.length >= 2, 'Expected fast vertical swipe to pluck both horizontal strings');
 });
