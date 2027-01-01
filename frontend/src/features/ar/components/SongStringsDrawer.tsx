@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Music2, Search, Sparkles } from 'lucide-react';
+import { Music2, Pause, Play, Search, Sparkles } from 'lucide-react';
 import { REAL_SONGS, type RealSongPreset } from '@sounde/shared';
 import type { StringPresetLayout } from '@sounde/ar-engine';
 import { loadCustomSongs } from '@/features/audio/customSongsStorage';
@@ -7,6 +7,7 @@ import { DraggablePanel } from '@/features/ar/components/DraggablePanel';
 import { cn } from '@/lib/utils';
 
 const LAYOUT_OPTIONS: Array<{ id: StringPresetLayout; label: string }> = [
+  { id: 'columns', label: '2 Colunas' },
   { id: 'horizontal', label: 'Horizontal' },
   { id: 'vertical', label: 'Vertical' },
   { id: 'diagonal', label: 'Diagonal' },
@@ -17,8 +18,10 @@ export interface SongStringsDrawerProps {
   activeSongId: string | null;
   layout: StringPresetLayout;
   guideEnabled: boolean;
+  autoPlaying: boolean;
   onChangeLayout: (layout: StringPresetLayout) => void;
   onToggleGuide: () => void;
+  onToggleAutoPlay: () => void;
   onLoadSong: (song: RealSongPreset, layout: StringPresetLayout) => void;
   onClose: () => void;
 }
@@ -28,8 +31,10 @@ export function SongStringsDrawer({
   activeSongId,
   layout,
   guideEnabled,
+  autoPlaying,
   onChangeLayout,
   onToggleGuide,
+  onToggleAutoPlay,
   onLoadSong,
   onClose,
 }: SongStringsDrawerProps) {
@@ -78,7 +83,7 @@ export function SongStringsDrawer({
         <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
           Disposição das cordas
         </span>
-        <div className="grid grid-cols-3 gap-1">
+        <div className="grid grid-cols-2 gap-1">
           {LAYOUT_OPTIONS.map((opt) => (
             <button
               key={opt.id}
@@ -97,24 +102,36 @@ export function SongStringsDrawer({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onToggleGuide}
-        className={cn(
-          'flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-lg border px-2.5 text-[11px] font-medium transition-colors',
-          guideEnabled
-            ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-100'
-            : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10',
-        )}
-      >
-        <span className="flex items-center gap-1.5">
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={onToggleGuide}
+          className={cn(
+            'flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition-colors',
+            guideEnabled
+              ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-100'
+              : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10',
+          )}
+        >
           <Sparkles className="size-3.5 text-emerald-300" />
-          Modo Guia (próxima corda)
-        </span>
-        <span className="font-mono-tech text-[10px] font-bold">
-          {guideEnabled ? 'ON' : 'OFF'}
-        </span>
-      </button>
+          Guia: {guideEnabled ? 'ON' : 'OFF'}
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleAutoPlay}
+          disabled={!activeSongId}
+          className={cn(
+            'flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] font-semibold transition-colors disabled:opacity-40',
+            autoPlaying
+              ? 'border-fuchsia-400/65 bg-fuchsia-500/22 text-fuchsia-100'
+              : 'border-white/15 bg-white/[0.06] text-slate-200 hover:bg-white/10',
+          )}
+        >
+          {autoPlaying ? <Pause className="size-3.5 fill-current" /> : <Play className="size-3.5 fill-current text-cyan-300" />}
+          {autoPlaying ? 'Pausar' : 'Auto-Play'}
+        </button>
+      </div>
 
       <div className="flex flex-col gap-1.5 pt-0.5">
         {filtered.length === 0 ? (

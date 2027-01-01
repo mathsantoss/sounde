@@ -79,8 +79,13 @@ test('PrismSynth chordParser handles rich extensions and slash chords', () => {
   assert.ok(slash);
   assert.equal(slash.bassLabel, 'B');
 
-  const prog = parseChordProgression(PRISM_PRESETS[0].progression);
+  const bloom = PRISM_PRESETS.find((p) => p.id === 'bloom')!;
+  const dune = PRISM_PRESETS.find((p) => p.id === 'dune')!;
+  assert.ok(dune, 'Expected Dune preset');
+  const prog = parseChordProgression(bloom.progression);
   assert.equal(prog.length, 6);
+  const duneProg = parseChordProgression(dune.progression);
+  assert.equal(duneProg.length, 7);
   const lay = buildVoiceLineLayout(prog, 4, true);
   assert.equal(lay.totalBeats, 24);
   assert.ok(lay.voices.length >= 4);

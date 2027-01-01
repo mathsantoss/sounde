@@ -2,12 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Film,
   Music2,
   Pause,
   Play,
+  Plus,
   Repeat,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Volume2,
@@ -18,8 +22,11 @@ import { toast } from 'sonner';
 import { sharedAudioEngine, sharedWavRecorder, type GestureTimbre } from '@sounde/audio-engine';
 import { Button } from '@/components/ui/button';
 import {
+  CHORD_QUALITY_OPTIONS,
+  CHORD_ROOT_OPTIONS,
   PRISM_PRESETS,
   PRISM_THEMES,
+  midiToFrequency,
   parseChordProgression,
   type PrismThemeId,
 } from '@/features/prism/chordParser';
@@ -34,13 +41,22 @@ import { PrismPianoBar } from '@/features/prism/components/PrismPianoBar';
 import { cn } from '@/lib/utils';
 import { useStudioStore } from '@/store/useStudioStore';
 
-type PrismSoundId = 'grand-piano' | 'studio-pad' | 'gothic-organ' | 'full-orchestra';
+type PrismSoundId =
+  | 'grand-piano'
+  | 'studio-pad'
+  | 'gothic-organ'
+  | 'full-orchestra'
+  | 'rhodes'
+  | 'glass-chime';
+type ArpPattern = 'up' | 'down' | 'ping-pong';
 
 const SOUND_OPTIONS: Array<{ id: PrismSoundId; label: string; timbre?: GestureTimbre }> = [
   { id: 'grand-piano', label: 'Grand Piano' },
   { id: 'studio-pad', label: 'Studio Pad', timbre: 'warm-pad' },
   { id: 'gothic-organ', label: 'Gothic Organ', timbre: 'soft-organ' },
   { id: 'full-orchestra', label: 'Full Orchestra', timbre: 'choir-pad' },
+  { id: 'rhodes', label: 'Rhodes', timbre: 'rhodes' },
+  { id: 'glass-chime', label: 'Glass Chime', timbre: 'glass-chime' },
 ];
 
 export function PrismSynthPage() {
@@ -53,11 +69,22 @@ export function PrismSynthPage() {
   const [progressionInput, setProgressionInput] = useState(PRISM_PRESETS[0].progression);
   const [bpm, setBpm] = useState(PRISM_PRESETS[0].bpm);
   const [beatsPerChord, setBeatsPerChord] = useState(PRISM_PRESETS[0].beatsPerChord);
-  const [soundId, setSoundId] = useState<PrismSoundId>('grand-piano');
+  const [soundId, setSoundId] = useState<PrismSoundId>(PRISM_PRESETS[0].soundId ?? 'full-orchestra');
   const [themeId, setThemeId] = useState<PrismThemeId>(PRISM_PRESETS[0].theme);
   const [arpeggio, setArpeggio] = useState(false);
+  const [arpPattern, setArpPattern] = useState<ArpPattern>('up');
   const [drums, setDrums] = useState(false);
   const [voiceLeading, setVoiceLeading] = useState(true);
+  const [transpose, setTranspose] = useState(0);
+  const [filterCutoff, setFilterCutoff] = useState(3400);
+  const [glowScale, setGlowScale] = useState(1.0);
+  const [curveSmoothness, setCurveSmoothness] = useState(0.72);
+  const [showNoteLabels, setShowNoteLabels] = useState(true);
+  const [builderRoot, setBuilderRoot] = useState<string>('D');
+  const [builderQuality, setBuilderQuality] = useState<string>('m');
+  const [sidebarTab, setSidebarTab] = useState<'acordes' | 'som' | 'visual'>('acordes');
+  const [showBuilder, setShowBuilder] = useState(false);
+  const [voiceOverrides, setVoiceOverrides] = useState<Record<number, number[]>>({});
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(true);
   const [muted, setMuted] = useState(false);
@@ -75,7 +102,9 @@ export function PrismSynthPage() {
   const volumeRef = useRef(volume);
   const soundIdRef = useRef(soundId);
   const arpeggioRef = useRef(arpeggio);
+  const arpPatternRef = useRef(arpPattern);
   const drumsRef = useRef(drums);
+  const filterCutoffRef = useRef(filterCutoff);
   playingRef.current = playing;
   bpmRef.current = bpm;
   loopRef.current = loop;
@@ -83,15 +112,18 @@ export function PrismSynthPage() {
   volumeRef.current = volume;
   soundIdRef.current = soundId;
   arpeggioRef.current = arpeggio;
+  arpPatternRef.current = arpPattern;
   drumsRef.current = drums;
+  filterCutoffRef.current = filterCutoff;
 
   const parsedChords = useMemo(() => parseChordProgression(progressionInput), [progressionInput]);
   const layout = useMemo(
-    () => buildVoiceLineLayout(parsedChords, beatsPerChord, voiceLeading),
-    [parsedChords, beatsPerChord, voiceLeading],
+    () => buildVoiceLineLayout(parsedChords, beatsPerChord, voiceLeading, transpose, voiceOverrides),
+    [parsedChords, beatsPerChord, voiceLeading, transpose, voiceOverrides],
   );
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  const hasVoiceOverrides = Object.keys(voiceOverrides).length > 0;
 
   const theme = PRISM_THEMES[themeId];
   const activeChord = layout.chords[activeChordIdx] ?? layout.chords[0] ?? null;
@@ -125,8 +157,8 @@ export function PrismSynthPage() {
         bassFrequency: ch.frequencies[0] ?? null,
         timbre: opt?.timbre ?? 'warm-pad',
         volume: vol * 0.68,
-        filterCutoff: soundIdRef.current === 'gothic-organ' ? 5200 : 3200,
-        vibratoDepth: 0.12,
+        filterCutoff: filterCutoffRef.current,
+        vibratoDepth: 0.14,
       });
     }
   }, []);
@@ -184,7 +216,16 @@ export function PrismSynthPage() {
           const ch = lay.chords[idx];
           if (!mutedRef.current && ch) {
             if (arpeggioRef.current && ch.frequencies.length > 0) {
-              const arpFreq = ch.frequencies[subBeat % ch.frequencies.length];
+              const len = ch.frequencies.length;
+              let arpIdx = subBeat % len;
+              if (arpPatternRef.current === 'down') {
+                arpIdx = len - 1 - (subBeat % len);
+              } else if (arpPatternRef.current === 'ping-pong' && len > 1) {
+                const cycle = len * 2 - 2;
+                const pos = subBeat % cycle;
+                arpIdx = pos < len ? pos : cycle - pos;
+              }
+              const arpFreq = ch.frequencies[arpIdx];
               sharedAudioEngine.playInstrumentNote('piano', 'warm', {
                 stringId: `prism-arp-${subBeat}`,
                 frequency: arpFreq * (subBeat % 4 === 3 ? 2 : 1),
@@ -255,10 +296,73 @@ export function PrismSynthPage() {
     setBpm(p.bpm);
     setBeatsPerChord(p.beatsPerChord);
     setThemeId(p.theme);
+    if (p.soundId) setSoundId(p.soundId);
+    setVoiceOverrides({});
     playheadBeatRef.current = 0;
     lastChordIdxRef.current = -1;
     setActiveChordIdx(0);
     setElapsedSec(0);
+  };
+
+  const commitTokens = (tokens: string[]) => {
+    setVoiceOverrides({});
+    setProgressionInput(tokens.join(' '));
+    playheadBeatRef.current = 0;
+    lastChordIdxRef.current = -1;
+    setActiveChordIdx(0);
+  };
+
+  const handleEditVoiceNote = useCallback((chordIndex: number, voiceIndex: number, newMidi: number) => {
+    const ch = layoutRef.current.chords[chordIndex];
+    if (!ch) return;
+    const base = [...ch.midis];
+    const targetIdx = Math.min(voiceIndex, base.length - 1);
+    base[targetIdx] = Math.max(32, Math.min(92, newMidi));
+    setVoiceOverrides((prev) => ({
+      ...prev,
+      [chordIndex]: base,
+    }));
+    sharedAudioEngine.unlockSync(useStudioStore.getState().master);
+    sharedAudioEngine.playInstrumentNote('piano', 'warm', {
+      stringId: `prism-drag-${chordIndex}-${voiceIndex}`,
+      frequency: midiToFrequency(newMidi),
+      velocity: 0.72,
+      duration: 1.1,
+      volume: volumeRef.current * 0.75,
+    });
+  }, []);
+
+  const handleAddBuilderChord = () => {
+    const symbol = `${builderRoot}${builderQuality}`;
+    const existing = parsedChords.map((c) => c.symbol);
+    commitTokens([...existing, symbol]);
+  };
+
+  const handleRemoveChord = (idx: number) => {
+    const existing = parsedChords.map((c) => c.symbol);
+    if (existing.length <= 1) return;
+    existing.splice(idx, 1);
+    commitTokens(existing);
+  };
+
+  const handleMoveChord = (idx: number, delta: -1 | 1) => {
+    const existing = parsedChords.map((c) => c.symbol);
+    const target = idx + delta;
+    if (target < 0 || target >= existing.length) return;
+    const [item] = existing.splice(idx, 1);
+    existing.splice(target, 0, item);
+    commitTokens(existing);
+  };
+
+  const handleJumpToChord = (idx: number) => {
+    const ch = layout.chords[idx];
+    if (!ch) return;
+    sharedAudioEngine.unlockSync(useStudioStore.getState().master);
+    playheadBeatRef.current = ch.startBeat;
+    lastChordIdxRef.current = idx;
+    setActiveChordIdx(idx);
+    setElapsedSec((ch.startBeat * 60) / Math.max(40, bpm));
+    triggerChordAudio(idx);
   };
 
   const handleExportMidi = () => {
@@ -323,170 +427,444 @@ export function PrismSynthPage() {
   };
 
   const controlsBody = (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1.5">
-        <label
-          htmlFor="prism-progression"
-          className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400"
-        >
-          Progressão de Acordes
-        </label>
-        <textarea
-          id="prism-progression"
-          rows={2}
-          value={progressionInput}
-          onChange={(e) => {
-            setProgressionInput(e.target.value);
-            playheadBeatRef.current = 0;
-            lastChordIdxRef.current = -1;
-            setActiveChordIdx(0);
-          }}
-          placeholder="Ex: G B C Cm ou Bbm9 Bbm(add9) C Dbmaj9"
-          className="w-full resize-none rounded-xl border border-white/15 bg-black/50 px-3 py-2 font-mono-tech text-sm text-white placeholder:text-slate-500 focus:border-cyan-400/60 focus:outline-none sm:text-xs"
-        />
-        <div className="flex flex-wrap gap-1 pt-0.5">
-          {PRISM_PRESETS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => applyPreset(p.id)}
-              className={cn(
-                'min-h-[32px] cursor-pointer rounded-md border px-2 text-[10.5px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[38px]',
-                progressionInput.trim() === p.progression
-                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
-                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/10',
-              )}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
+    <div className="flex flex-col gap-3">
+      {/* Clean 3-tab segmented switcher */}
+      <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-black/45 p-1">
+        {(
+          [
+            { id: 'acordes', label: 'Acordes' },
+            { id: 'som', label: 'Som' },
+            { id: 'visual', label: 'Visual' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setSidebarTab(tab.id)}
+            className={cn(
+              'min-h-[32px] cursor-pointer rounded-lg text-[11px] font-semibold transition-colors [@media(pointer:coarse)]:min-h-[38px]',
+              sidebarTab === tab.id
+                ? 'bg-cyan-500/22 text-cyan-100 ring-1 ring-cyan-400/40'
+                : 'text-slate-400 hover:bg-white/5 hover:text-slate-200',
+            )}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
-      <div className="flex flex-col gap-2">
-        <div className="flex justify-between text-[11px] text-slate-300">
-          <span>Tempo</span>
-          <span className="font-mono-tech text-emerald-300">{bpm} BPM</span>
-        </div>
-        <input
-          type="range"
-          min={50}
-          max={160}
-          step={1}
-          value={bpm}
-          onChange={(e) => setBpm(Number(e.target.value))}
-          style={{ '--slider-accent': '#10b981' } as React.CSSProperties}
-          className="studio-slider"
-        />
-
-        <div className="mt-1 flex justify-between text-[11px] text-slate-300">
-          <span>Tempos / acorde</span>
-          <span className="font-mono-tech text-cyan-300">{beatsPerChord}</span>
-        </div>
-        <input
-          type="range"
-          min={2}
-          max={8}
-          step={1}
-          value={beatsPerChord}
-          onChange={(e) => setBeatsPerChord(Number(e.target.value))}
-          style={{ '--slider-accent': '#00e5ff' } as React.CSSProperties}
-          className="studio-slider"
-        />
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
-          Som
-        </span>
-        <div className="grid grid-cols-1 gap-1.5">
-          {SOUND_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => {
-                setSoundId(opt.id);
-                if (playing) triggerChordAudio(activeChordIdx);
-              }}
-              className={cn(
-                'flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors [@media(pointer:coarse)]:min-h-[44px]',
-                soundId === opt.id
-                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
-                  : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10',
-              )}
-            >
-              <Music2 className="size-3.5 shrink-0" />
-              <span>{opt.label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
-          Tema & Neon
-        </span>
-        <div className="grid grid-cols-3 gap-1.5">
-          {(Object.keys(PRISM_THEMES) as PrismThemeId[]).map((id) => {
-            const t = PRISM_THEMES[id];
-            return (
+      {sidebarTab === 'acordes' ? (
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-cyan-400/20 bg-cyan-500/10 px-2.5 py-2 text-[10.5px] leading-snug text-cyan-100">
+            <span>Arraste qualquer linha no gráfico para cima/baixo para mudar a nota.</span>
+            {hasVoiceOverrides ? (
               <button
-                key={id}
                 type="button"
-                onClick={() => setThemeId(id)}
-                className={cn(
-                  'flex min-h-[34px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2 text-[10.5px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[40px]',
-                  themeId === id
-                    ? 'border-white/50 bg-white/15 text-white'
-                    : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10',
-                )}
+                onClick={() => setVoiceOverrides({})}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-white/15 bg-black/40 px-1.5 py-1 text-[10px] font-semibold text-white hover:bg-white/10"
+                title="Voltar às notas originais dos acordes"
               >
-                <span className="size-2 rounded-full" style={{ backgroundColor: t.swatch }} />
-                <span>{t.label}</span>
+                <RotateCcw className="size-3" />
+                Reset
               </button>
-            );
-          })}
-        </div>
-      </div>
+            ) : null}
+          </div>
 
-      <div className="grid grid-cols-3 gap-1.5">
-        <button
-          type="button"
-          onClick={() => setVoiceLeading((v) => !v)}
-          className={cn(
-            'min-h-[36px] cursor-pointer rounded-lg border px-2 text-[10.5px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[42px]',
-            voiceLeading
-              ? 'border-cyan-400/55 bg-cyan-500/18 text-cyan-100'
-              : 'border-white/10 bg-white/[0.03] text-slate-400',
-          )}
-        >
-          Voices
-        </button>
-        <button
-          type="button"
-          onClick={() => setArpeggio((v) => !v)}
-          className={cn(
-            'min-h-[36px] cursor-pointer rounded-lg border px-2 text-[10.5px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[42px]',
-            arpeggio
-              ? 'border-fuchsia-400/55 bg-fuchsia-500/18 text-fuchsia-100'
-              : 'border-white/10 bg-white/[0.03] text-slate-400',
-          )}
-        >
-          Arpeggio
-        </button>
-        <button
-          type="button"
-          onClick={() => setDrums((v) => !v)}
-          className={cn(
-            'min-h-[36px] cursor-pointer rounded-lg border px-2 text-[10.5px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[42px]',
-            drums
-              ? 'border-amber-400/55 bg-amber-500/18 text-amber-100'
-              : 'border-white/10 bg-white/[0.03] text-slate-400',
-          )}
-        >
-          Drums
-        </button>
-      </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
+              Presets
+            </span>
+            <div className="flex flex-wrap gap-1">
+              {PRISM_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyPreset(p.id)}
+                  className={cn(
+                    'min-h-[28px] cursor-pointer rounded-md border px-2 text-[10.5px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[36px]',
+                    progressionInput.trim() === p.progression
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
+                      : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/10',
+                  )}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
+                Sequência ({parsedChords.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowBuilder((v) => !v)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/22"
+              >
+                <Plus className="size-3" />
+                {showBuilder ? 'Fechar' : 'Novo acorde'}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1">
+              {parsedChords.map((ch, idx) => (
+                <div
+                  key={`${ch.symbol}-${idx}`}
+                  className={cn(
+                    'flex items-center overflow-hidden rounded-lg border text-[10.5px] font-semibold transition-colors',
+                    idx === activeChordIdx
+                      ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100'
+                      : voiceOverrides[idx]
+                        ? 'border-amber-400/50 bg-amber-500/12 text-amber-100'
+                        : 'border-white/12 bg-white/[0.04] text-slate-200',
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleMoveChord(idx, -1)}
+                    disabled={idx === 0}
+                    className="cursor-pointer px-0.5 py-1 text-slate-400 hover:text-white disabled:opacity-25"
+                    aria-label={`Mover ${ch.symbol} para esquerda`}
+                  >
+                    <ChevronLeft className="size-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToChord(idx)}
+                    className="cursor-pointer px-1 py-1 font-mono-tech"
+                    title="Tocar e ir para este acorde"
+                  >
+                    {ch.symbol}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleMoveChord(idx, 1)}
+                    disabled={idx === parsedChords.length - 1}
+                    className="cursor-pointer px-0.5 py-1 text-slate-400 hover:text-white disabled:opacity-25"
+                    aria-label={`Mover ${ch.symbol} para direita`}
+                  >
+                    <ChevronRight className="size-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveChord(idx)}
+                    disabled={parsedChords.length <= 1}
+                    className="cursor-pointer px-0.5 py-1 text-slate-400 hover:text-rose-300 disabled:opacity-25"
+                    aria-label={`Remover ${ch.symbol}`}
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {showBuilder ? (
+              <div className="flex flex-col gap-1.5 rounded-xl border border-white/10 bg-black/35 p-2">
+                <div className="grid grid-cols-6 gap-1">
+                  {CHORD_ROOT_OPTIONS.map((root) => (
+                    <button
+                      key={root}
+                      type="button"
+                      onClick={() => setBuilderRoot(root)}
+                      className={cn(
+                        'min-h-[26px] cursor-pointer rounded text-[10px] font-mono-tech font-semibold transition-colors',
+                        builderRoot === root
+                          ? 'bg-cyan-500/30 text-cyan-100 ring-1 ring-cyan-400/60'
+                          : 'bg-white/[0.04] text-slate-300 hover:bg-white/10',
+                      )}
+                    >
+                      {root}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {CHORD_QUALITY_OPTIONS.map((q) => (
+                    <button
+                      key={q.id || 'maj'}
+                      type="button"
+                      onClick={() => setBuilderQuality(q.id)}
+                      className={cn(
+                        'min-h-[24px] cursor-pointer rounded text-[10px] font-medium transition-colors',
+                        builderQuality === q.id
+                          ? 'bg-fuchsia-500/30 text-fuchsia-100 ring-1 ring-fuchsia-400/60'
+                          : 'bg-white/[0.04] text-slate-300 hover:bg-white/10',
+                      )}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddBuilderChord}
+                  className="flex min-h-[32px] w-full cursor-pointer items-center justify-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/18 text-[11px] font-semibold text-emerald-100 hover:bg-emerald-500/28"
+                >
+                  <Plus className="size-3.5" />
+                  Adicionar {builderRoot}
+                  {builderQuality}
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="prism-progression"
+              className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400"
+            >
+              Texto direto
+            </label>
+            <textarea
+              id="prism-progression"
+              rows={2}
+              value={progressionInput}
+              onChange={(e) => {
+                setVoiceOverrides({});
+                setProgressionInput(e.target.value);
+                playheadBeatRef.current = 0;
+                lastChordIdxRef.current = -1;
+                setActiveChordIdx(0);
+              }}
+              placeholder="Ex: Dm Eb Dm C Bb Am Dm"
+              className="w-full resize-none rounded-xl border border-white/15 bg-black/50 px-2.5 py-2 font-mono-tech text-sm text-white placeholder:text-slate-500 focus:border-cyan-400/60 focus:outline-none sm:text-xs"
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {sidebarTab === 'som' ? (
+        <div className="flex flex-col gap-3.5">
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
+              Instrumento
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {SOUND_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setSoundId(opt.id);
+                    if (playing) triggerChordAudio(activeChordIdx);
+                  }}
+                  className={cn(
+                    'flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[42px]',
+                    soundId === opt.id
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
+                      : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10',
+                  )}
+                >
+                  <Music2 className="size-3 shrink-0" />
+                  <span className="truncate">{opt.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <div className="flex justify-between text-[11px] text-slate-300">
+              <span>Tempo</span>
+              <span className="font-mono-tech text-emerald-300">{bpm} BPM</span>
+            </div>
+            <input
+              type="range"
+              min={50}
+              max={160}
+              step={1}
+              value={bpm}
+              onChange={(e) => setBpm(Number(e.target.value))}
+              style={{ '--slider-accent': '#10b981' } as React.CSSProperties}
+              className="studio-slider"
+            />
+
+            <div className="mt-1 flex justify-between text-[11px] text-slate-300">
+              <span>Tempos / acorde</span>
+              <span className="font-mono-tech text-cyan-300">{beatsPerChord}</span>
+            </div>
+            <input
+              type="range"
+              min={2}
+              max={8}
+              step={1}
+              value={beatsPerChord}
+              onChange={(e) => setBeatsPerChord(Number(e.target.value))}
+              style={{ '--slider-accent': '#00e5ff' } as React.CSSProperties}
+              className="studio-slider"
+            />
+
+            <div className="mt-1 flex justify-between text-[11px] text-slate-300">
+              <span>Transpor</span>
+              <span className="font-mono-tech text-amber-300">
+                {transpose > 0 ? `+${transpose}` : transpose} st
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-6}
+              max={6}
+              step={1}
+              value={transpose}
+              onChange={(e) => setTranspose(Number(e.target.value))}
+              style={{ '--slider-accent': '#f59e0b' } as React.CSSProperties}
+              className="studio-slider"
+            />
+
+            <div className="mt-1 flex justify-between text-[11px] text-slate-300">
+              <span>Filtro (Cutoff)</span>
+              <span className="font-mono-tech text-fuchsia-300">{filterCutoff} Hz</span>
+            </div>
+            <input
+              type="range"
+              min={600}
+              max={9000}
+              step={100}
+              value={filterCutoff}
+              onChange={(e) => setFilterCutoff(Number(e.target.value))}
+              style={{ '--slider-accent': '#d946ef' } as React.CSSProperties}
+              className="studio-slider"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setArpeggio((v) => !v)}
+              className={cn(
+                'min-h-[36px] cursor-pointer rounded-lg border px-2 text-[11px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[42px]',
+                arpeggio
+                  ? 'border-fuchsia-400/55 bg-fuchsia-500/18 text-fuchsia-100'
+                  : 'border-white/10 bg-white/[0.03] text-slate-400',
+              )}
+            >
+              Arpeggio: {arpeggio ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrums((v) => !v)}
+              className={cn(
+                'min-h-[36px] cursor-pointer rounded-lg border px-2 text-[11px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[42px]',
+                drums
+                  ? 'border-amber-400/55 bg-amber-500/18 text-amber-100'
+                  : 'border-white/10 bg-white/[0.03] text-slate-400',
+              )}
+            >
+              Drums: {drums ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          {arpeggio ? (
+            <div className="grid grid-cols-3 gap-1">
+              {(['up', 'down', 'ping-pong'] as ArpPattern[]).map((pat) => (
+                <button
+                  key={pat}
+                  type="button"
+                  onClick={() => setArpPattern(pat)}
+                  className={cn(
+                    'min-h-[30px] cursor-pointer rounded-md border text-[10px] font-medium capitalize transition-colors',
+                    arpPattern === pat
+                      ? 'border-fuchsia-400/60 bg-fuchsia-500/20 text-fuchsia-100'
+                      : 'border-white/10 bg-white/[0.03] text-slate-400',
+                  )}
+                >
+                  {pat}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {sidebarTab === 'visual' ? (
+        <div className="flex flex-col gap-3.5">
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono-tech text-[10px] uppercase tracking-wider text-slate-400">
+              Tema & Neon
+            </span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(Object.keys(PRISM_THEMES) as PrismThemeId[]).map((id) => {
+                const t = PRISM_THEMES[id];
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setThemeId(id)}
+                    className={cn(
+                      'flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2 text-[10.5px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[42px]',
+                      themeId === id
+                        ? 'border-white/50 bg-white/15 text-white'
+                        : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10',
+                    )}
+                  >
+                    <span className="size-2 rounded-full" style={{ backgroundColor: t.swatch }} />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <div className="flex justify-between text-[11px] text-slate-300">
+              <span>Brilho / Espessura</span>
+              <span className="font-mono-tech text-cyan-300">{glowScale.toFixed(1)}×</span>
+            </div>
+            <input
+              type="range"
+              min={0.6}
+              max={1.8}
+              step={0.1}
+              value={glowScale}
+              onChange={(e) => setGlowScale(Number(e.target.value))}
+              style={{ '--slider-accent': '#38bdf8' } as React.CSSProperties}
+              className="studio-slider"
+            />
+
+            <div className="mt-1 flex justify-between text-[11px] text-slate-300">
+              <span>Suavidade da curva</span>
+              <span className="font-mono-tech text-emerald-300">{curveSmoothness.toFixed(2)}</span>
+            </div>
+            <input
+              type="range"
+              min={0.15}
+              max={1.4}
+              step={0.05}
+              value={curveSmoothness}
+              onChange={(e) => setCurveSmoothness(Number(e.target.value))}
+              style={{ '--slider-accent': '#34d399' } as React.CSSProperties}
+              className="studio-slider"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setVoiceLeading((v) => !v)}
+              className={cn(
+                'min-h-[36px] cursor-pointer rounded-lg border px-2 text-[11px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[42px]',
+                voiceLeading
+                  ? 'border-cyan-400/55 bg-cyan-500/18 text-cyan-100'
+                  : 'border-white/10 bg-white/[0.03] text-slate-400',
+              )}
+            >
+              Voices: {voiceLeading ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNoteLabels((v) => !v)}
+              className={cn(
+                'min-h-[36px] cursor-pointer rounded-lg border px-2 text-[11px] font-medium transition-colors [@media(pointer:coarse)]:min-h-[42px]',
+                showNoteLabels
+                  ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-100'
+                  : 'border-white/10 bg-white/[0.03] text-slate-400',
+              )}
+            >
+              Notas: {showNoteLabels ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 
@@ -570,8 +948,12 @@ export function PrismSynthPage() {
               playheadBeatRef={playheadBeatRef}
               activeChordIndex={activeChordIdx}
               playing={playing}
+              glowScale={glowScale}
+              curveSmoothness={curveSmoothness}
+              showNoteLabels={showNoteLabels}
+              onEditVoiceNote={handleEditVoiceNote}
               onTogglePlay={togglePlay}
-              className="h-full w-full cursor-pointer"
+              className="h-full w-full"
             />
           </div>
 

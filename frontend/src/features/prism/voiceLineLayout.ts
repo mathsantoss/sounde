@@ -38,6 +38,8 @@ export function buildVoiceLineLayout(
   parsedChords: ParsedChord[],
   beatsPerChord: number,
   useVoiceLeading: boolean,
+  transposeSemitones = 0,
+  voiceOverrides?: Record<number, number[]>,
 ): PrismLayout {
   const safeBeats = Math.max(1, Math.min(16, beatsPerChord));
   if (parsedChords.length === 0) {
@@ -48,18 +50,30 @@ export function buildVoiceLineLayout(
   let prevFreqs: number[] = [];
 
   parsedChords.forEach((chord, idx) => {
-    const rawFreqs = chord.frequencies;
-    // Keep lowest bass note anchored while voice-leading upper voices smoothly
-    let voicedFreqs: number[];
-    if (useVoiceLeading && prevFreqs.length > 0 && rawFreqs.length > 1) {
-      const bass = rawFreqs[0];
-      const upper = applyVoiceLeading(prevFreqs.slice(1), rawFreqs.slice(1));
-      voicedFreqs = [bass, ...upper];
+    const overrideMidis = voiceOverrides?.[idx];
+    let voicedMidis: number[];
+
+    if (overrideMidis && overrideMidis.length > 0) {
+      voicedMidis = Array.from(new Set(overrideMidis.map((m) => Math.max(32, Math.min(92, Math.round(m)))))).sort(
+        (a, b) => a - b,
+      );
     } else {
-      voicedFreqs = rawFreqs;
+      const rawFreqs =
+        transposeSemitones === 0
+          ? chord.frequencies
+          : chord.midis.map((m) => midiToFrequency(m + transposeSemitones));
+      // Keep lowest bass note anchored while voice-leading upper voices smoothly
+      let voicedFreqs: number[];
+      if (useVoiceLeading && prevFreqs.length > 0 && rawFreqs.length > 1) {
+        const bass = rawFreqs[0];
+        const upper = applyVoiceLeading(prevFreqs.slice(1), rawFreqs.slice(1));
+        voicedFreqs = [bass, ...upper];
+      } else {
+        voicedFreqs = rawFreqs;
+      }
+      voicedMidis = Array.from(new Set(voicedFreqs.map(frequencyToMidi))).sort((a, b) => a - b);
     }
 
-    const voicedMidis = Array.from(new Set(voicedFreqs.map(frequencyToMidi))).sort((a, b) => a - b);
     prevFreqs = voicedMidis.map(midiToFrequency);
 
     vlChords.push({

@@ -88,6 +88,22 @@ export const PRISM_THEMES: Record<PrismThemeId, PrismTheme> = {
   },
 };
 
+export const CHORD_ROOT_OPTIONS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'] as const;
+export const CHORD_QUALITY_OPTIONS: Array<{ id: string; label: string }> = [
+  { id: '', label: 'Maj' },
+  { id: 'm', label: 'm' },
+  { id: '7', label: '7' },
+  { id: 'm7', label: 'm7' },
+  { id: 'maj7', label: 'maj7' },
+  { id: 'm9', label: 'm9' },
+  { id: 'maj9', label: 'maj9' },
+  { id: 'add9', label: 'add9' },
+  { id: 'sus2', label: 'sus2' },
+  { id: 'sus4', label: 'sus4' },
+  { id: 'dim', label: 'dim' },
+  { id: 'aug', label: 'aug' },
+];
+
 export interface PrismChordPreset {
   id: string;
   label: string;
@@ -95,9 +111,37 @@ export interface PrismChordPreset {
   bpm: number;
   beatsPerChord: number;
   theme: PrismThemeId;
+  soundId?: 'grand-piano' | 'studio-pad' | 'gothic-organ' | 'full-orchestra' | 'rhodes' | 'glass-chime';
 }
 
 export const PRISM_PRESETS: PrismChordPreset[] = [
+  {
+    id: 'dune',
+    label: 'Dune',
+    progression: 'Dm Eb Dm C Bb Am Dm',
+    bpm: 64,
+    beatsPerChord: 4,
+    theme: 'gold',
+    soundId: 'full-orchestra',
+  },
+  {
+    id: 'interstellar',
+    label: 'Interstellar',
+    progression: 'Am9 Fmaj7 Cmaj9 G6',
+    bpm: 76,
+    beatsPerChord: 4,
+    theme: 'cosmic',
+    soundId: 'gothic-organ',
+  },
+  {
+    id: 'blade-runner',
+    label: 'Blade Runner',
+    progression: 'Cmaj7 Fmaj7 Abmaj7 Gsus4',
+    bpm: 68,
+    beatsPerChord: 4,
+    theme: 'midnight',
+    soundId: 'studio-pad',
+  },
   {
     id: 'bloom',
     label: 'Bloom',
@@ -105,6 +149,7 @@ export const PRISM_PRESETS: PrismChordPreset[] = [
     bpm: 78,
     beatsPerChord: 4,
     theme: 'cosmic',
+    soundId: 'grand-piano',
   },
   {
     id: 'cinematic',
@@ -113,6 +158,7 @@ export const PRISM_PRESETS: PrismChordPreset[] = [
     bpm: 90,
     beatsPerChord: 4,
     theme: 'crimson',
+    soundId: 'full-orchestra',
   },
   {
     id: 'pop',
@@ -121,6 +167,7 @@ export const PRISM_PRESETS: PrismChordPreset[] = [
     bpm: 108,
     beatsPerChord: 4,
     theme: 'midnight',
+    soundId: 'rhodes',
   },
   {
     id: 'anthem',
@@ -129,6 +176,7 @@ export const PRISM_PRESETS: PrismChordPreset[] = [
     bpm: 96,
     beatsPerChord: 4,
     theme: 'forest',
+    soundId: 'studio-pad',
   },
   {
     id: 'runaway',
@@ -137,6 +185,7 @@ export const PRISM_PRESETS: PrismChordPreset[] = [
     bpm: 85,
     beatsPerChord: 4,
     theme: 'gold',
+    soundId: 'grand-piano',
   },
 ];
 

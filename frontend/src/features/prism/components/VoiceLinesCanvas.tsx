@@ -1,5 +1,5 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import type { PrismTheme } from '../chordParser';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { midiToNoteName, type PrismTheme } from '../chordParser';
 import type { PrismLayout } from '../voiceLineLayout';
 
 export interface VoiceLinesCanvasProps {
@@ -9,8 +9,18 @@ export interface VoiceLinesCanvasProps {
   activeChordIndex: number;
   playing: boolean;
   watermark?: string;
+  glowScale?: number;
+  curveSmoothness?: number;
+  showNoteLabels?: boolean;
+  onEditVoiceNote?: (chordIndex: number, voiceIndex: number, newMidi: number) => void;
   onTogglePlay?: () => void;
   className?: string;
+}
+
+interface HoveredHandle {
+  chordIndex: number;
+  voiceIndex: number;
+  midi: number;
 }
 
 interface StarParticle {
@@ -37,7 +47,20 @@ function createStars(count: number): StarParticle[] {
 
 export const VoiceLinesCanvas = forwardRef<HTMLCanvasElement | null, VoiceLinesCanvasProps>(
   function VoiceLinesCanvas(
-    { layout, theme, playheadBeatRef, activeChordIndex, playing, watermark = 'SOUNDE · Prism', onTogglePlay, className },
+    {
+      layout,
+      theme,
+      playheadBeatRef,
+      activeChordIndex,
+      playing,
+      watermark = 'SOUNDE · Prism',
+      glowScale = 1,
+      curveSmoothness = 0.72,
+      showNoteLabels = true,
+      onEditVoiceNote,
+      onTogglePlay,
+      className,
+    },
     ref,
   ) {
     const innerCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -46,10 +69,37 @@ export const VoiceLinesCanvas = forwardRef<HTMLCanvasElement | null, VoiceLinesC
     const themeRef = useRef(theme);
     const activeIdxRef = useRef(activeChordIndex);
     const playingRef = useRef(playing);
+    const glowScaleRef = useRef(glowScale);
+    const curveSmoothnessRef = useRef(curveSmoothness);
+    const showNoteLabelsRef = useRef(showNoteLabels);
+    const hoverRef = useRef<HoveredHandle | null>(null);
+    const dragRef = useRef<{
+      chordIndex: number;
+      voiceIndex: number;
+      lastMidi: number;
+      moved: boolean;
+      startY: number;
+    } | null>(null);
+    const [cursorMode, setCursorMode] = useState<'pointer' | 'ns-resize' | 'grabbing'>('pointer');
+    const viewMetricsRef = useRef({
+      w: 1,
+      h: 1,
+      padTop: 84,
+      padBottom: 46,
+      laneH: 100,
+      minMidi: 48,
+      maxMidi: 72,
+      isCompact: false,
+      pxPerBeat: 1,
+      playheadScreenX: 0,
+    });
     layoutRef.current = layout;
     themeRef.current = theme;
     activeIdxRef.current = activeChordIndex;
     playingRef.current = playing;
+    glowScaleRef.current = glowScale;
+    curveSmoothnessRef.current = curveSmoothness;
+    showNoteLabelsRef.current = showNoteLabels;
 
     useImperativeHandle(ref, () => innerCanvasRef.current as HTMLCanvasElement);
 
@@ -126,6 +176,19 @@ export const VoiceLinesCanvas = forwardRef<HTMLCanvasElement | null, VoiceLinesC
         const beatToX = (beat: number) =>
           isCompact ? playheadScreenX + (beat - curBeat) * pxPerBeat : 24 + beat * pxPerBeat;
 
+        viewMetricsRef.current = {
+          w,
+          h,
+          padTop,
+          padBottom,
+          laneH,
+          minMidi: lay.minMidi,
+          maxMidi: lay.maxMidi,
+          isCompact,
+          pxPerBeat,
+          playheadScreenX,
+        };
+
         // 3. Vertical chord barlines + chord symbols
         ctx.save();
         ctx.font = `600 ${isCompact ? 11 : 12}px 'Space Grotesk', system-ui, sans-serif`;
@@ -164,7 +227,8 @@ export const VoiceLinesCanvas = forwardRef<HTMLCanvasElement | null, VoiceLinesC
         }
 
         // 5. Glowing Bézier Voice-Leading Ribbons
-        const transitionBeats = 0.72;
+        const transitionBeats = Math.max(0.08, Math.min(1.8, curveSmoothnessRef.current));
+        const gs = Math.max(0.5, Math.min(2.2, glowScaleRef.current));
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -200,20 +264,20 @@ export const VoiceLinesCanvas = forwardRef<HTMLCanvasElement | null, VoiceLinesC
           // Soft wide glow pass
           ctx.globalCompositeOperation = 'lighter';
           ctx.strokeStyle = color;
-          ctx.lineWidth = isCompact ? 6.5 : 8;
-          ctx.globalAlpha = 0.22;
+          ctx.lineWidth = (isCompact ? 6.5 : 8) * gs;
+          ctx.globalAlpha = 0.24;
           traceVoice();
           ctx.stroke();
 
           // Crisp neon core
-          ctx.lineWidth = isCompact ? 2.1 : 2.5;
+          ctx.lineWidth = (isCompact ? 2.1 : 2.5) * Math.min(1.5, gs);
           ctx.globalAlpha = 0.92;
           traceVoice();
           ctx.stroke();
 
           // Hot white inner filament
           ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 0.9;
+          ctx.lineWidth = 0.9 * Math.min(1.3, gs);
           ctx.globalAlpha = 0.65;
           traceVoice();
           ctx.stroke();
@@ -221,6 +285,43 @@ export const VoiceLinesCanvas = forwardRef<HTMLCanvasElement | null, VoiceLinesC
         ctx.restore();
 
         // 6. Glowing Playhead line + intersection orb nodes & note labels
+        const hovered = dragRef.current
+          ? {
+              chordIndex: dragRef.current.chordIndex,
+              voiceIndex: dragRef.current.voiceIndex,
+              midi: dragRef.current.lastMidi,
+            }
+          : hoverRef.current;
+
+        if (hovered && lay.chords[hovered.chordIndex] && lay.voices[hovered.voiceIndex]) {
+          const hCh = lay.chords[hovered.chordIndex];
+          const hx1 = beatToX(hCh.startBeat);
+          const hx2 = beatToX(hCh.endBeat);
+          const hy = midiToY(hovered.midi);
+          const hColor = th.voiceColors[hovered.voiceIndex % th.voiceColors.length];
+          const hMidX = (hx1 + hx2) * 0.5;
+
+          ctx.save();
+          ctx.fillStyle = hColor;
+          ctx.globalAlpha = 0.08;
+          ctx.fillRect(hx1, padTop - 20, Math.max(0, hx2 - hx1), h - padBottom - padTop + 32);
+
+          ctx.globalAlpha = 0.95;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(hMidX, hy, dragRef.current ? 8 : 6.5, 0, Math.PI * 2);
+          ctx.fillStyle = hColor;
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.font = "700 11px 'JetBrains Mono', monospace";
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'center';
+          ctx.fillText(midiToNoteName(hovered.midi, true), hMidX, hy - 13);
+          ctx.restore();
+        }
+
         const curChord = lay.chords[activeIdxRef.current];
         ctx.save();
         ctx.strokeStyle = '#ffffff';
@@ -259,7 +360,7 @@ export const VoiceLinesCanvas = forwardRef<HTMLCanvasElement | null, VoiceLinesC
             ctx.fill();
 
             // Note label to the right of playhead
-            if (!isCompact) {
+            if (!isCompact && showNoteLabelsRef.current) {
               ctx.font = "600 10.5px 'JetBrains Mono', monospace";
               ctx.fillStyle = color;
               ctx.globalAlpha = 0.95;
@@ -277,12 +378,111 @@ export const VoiceLinesCanvas = forwardRef<HTMLCanvasElement | null, VoiceLinesC
       return () => cancelAnimationFrame(rafId);
     }, [playheadBeatRef]);
 
+    const hitTestVoice = (clientX: number, clientY: number): HoveredHandle | null => {
+      const canvas = innerCanvasRef.current;
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      const m = viewMetricsRef.current;
+      const lay = layoutRef.current;
+      if (lay.chords.length === 0 || lay.voices.length === 0) return null;
+
+      const curBeat = playheadBeatRef.current;
+      const beat = m.isCompact ? curBeat + (x - m.playheadScreenX) / m.pxPerBeat : (x - 24) / m.pxPerBeat;
+      const chordIndex = lay.chords.findIndex((c) => beat >= c.startBeat && beat < c.endBeat);
+      if (chordIndex < 0) return null;
+
+      const span = Math.max(12, m.maxMidi - m.minMidi);
+      let bestVoice = -1;
+      let bestDist = 20;
+      for (let v = 0; v < lay.voices.length; v++) {
+        const midi = lay.voices[v].midis[chordIndex];
+        const vy = m.padTop + (1 - (midi - m.minMidi) / span) * m.laneH;
+        const d = Math.abs(y - vy);
+        if (d < bestDist) {
+          bestDist = d;
+          bestVoice = v;
+        }
+      }
+      if (bestVoice < 0) return null;
+      return {
+        chordIndex,
+        voiceIndex: bestVoice,
+        midi: lay.voices[bestVoice].midis[chordIndex],
+      };
+    };
+
+    const yToMidi = (clientY: number): number => {
+      const canvas = innerCanvasRef.current;
+      if (!canvas) return 60;
+      const rect = canvas.getBoundingClientRect();
+      const y = clientY - rect.top;
+      const m = viewMetricsRef.current;
+      const span = Math.max(12, m.maxMidi - m.minMidi);
+      const norm = 1 - (y - m.padTop) / Math.max(1, m.laneH);
+      return Math.max(32, Math.min(92, Math.round(m.minMidi + norm * span)));
+    };
+
+    const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (!onEditVoiceNote) return;
+      const hit = hitTestVoice(e.clientX, e.clientY);
+      if (!hit) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragRef.current = {
+        chordIndex: hit.chordIndex,
+        voiceIndex: hit.voiceIndex,
+        lastMidi: hit.midi,
+        moved: false,
+        startY: e.clientY,
+      };
+      setCursorMode('grabbing');
+    };
+
+    const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (dragRef.current && onEditVoiceNote) {
+        if (Math.abs(e.clientY - dragRef.current.startY) > 4) dragRef.current.moved = true;
+        const nextMidi = yToMidi(e.clientY);
+        if (nextMidi !== dragRef.current.lastMidi) {
+          dragRef.current.lastMidi = nextMidi;
+          onEditVoiceNote(dragRef.current.chordIndex, dragRef.current.voiceIndex, nextMidi);
+        }
+        return;
+      }
+      if (!onEditVoiceNote) return;
+      const hit = hitTestVoice(e.clientX, e.clientY);
+      hoverRef.current = hit;
+      setCursorMode(hit ? 'ns-resize' : 'pointer');
+    };
+
+    const handlePointerUp = () => {
+      if (dragRef.current) {
+        const wasMoved = dragRef.current.moved;
+        dragRef.current = null;
+        setCursorMode(hoverRef.current ? 'ns-resize' : 'pointer');
+        if (!wasMoved) onTogglePlay?.();
+        return;
+      }
+      onTogglePlay?.();
+    };
+
     return (
       <canvas
         ref={innerCanvasRef}
-        onClick={onTogglePlay}
-        className={className}
-        aria-label="Visualização Voice Lines do Prism Synth"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={() => {
+          dragRef.current = null;
+          setCursorMode('pointer');
+        }}
+        onPointerLeave={() => {
+          if (!dragRef.current) hoverRef.current = null;
+          if (!dragRef.current) setCursorMode('pointer');
+        }}
+        style={{ cursor: cursorMode }}
+        className={`${className ?? ''} touch-none`}
+        aria-label="Visualização Voice Lines do Prism Synth — arraste uma linha verticalmente para mudar a nota"
       />
     );
   },

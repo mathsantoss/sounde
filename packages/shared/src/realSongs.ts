@@ -15,48 +15,115 @@ export const REAL_SONGS: RealSongPreset[] = [
     keySignature: 'E Maior',
     mood: 'Icônico',
     bpm: 85,
-    loopBeats: 16,
+    loopBeats: 32,
     color: '#ff2b6b',
-    description: 'Intro icônica de piano minimalista — notas E, D♯, C♯ e A em oitavas com brilho espacial.',
-    ambience: 'none',
+    description: 'Intro completa de 8 compassos com o ritmo icônico de piano: 15 ataques em E seguidos pela descida D♯ → C♯ → A com baixos profundos.',
+    ambience: 'vinyl',
     referencePitch: 440,
-    recommendedMaster: { reverbMix: 0.58, delayMix: 0.16, lowpassCutoff: 14200 },
+    recommendedMaster: { reverbMix: 0.62, delayMix: 0.14, lowpassCutoff: 14500 },
     stringFrequencies: [
+      { label: 'A2', frequency: 110.0 },
+      { label: 'C#3', frequency: 138.59 },
+      { label: 'D#3', frequency: 155.56 },
+      { label: 'E3', frequency: 164.81 },
       { label: 'A3', frequency: 220.0 },
       { label: 'C#4', frequency: 277.18 },
       { label: 'D#4', frequency: 311.13 },
       { label: 'E4', frequency: 329.63 },
-      { label: 'A4', frequency: 440.0 },
-      { label: 'C#5', frequency: 554.37 },
-      { label: 'D#5', frequency: 622.25 },
       { label: 'E5', frequency: 659.25 },
+      { label: 'D#5', frequency: 622.25 },
+      { label: 'C#5', frequency: 554.37 },
+      { label: 'A4', frequency: 440.0 },
     ],
-    steps: [
-      // Motif 1: High E repeats
-      { beat: 0, frequency: 659.25, velocity: 0.8, duration: 1.4, waveform: 'harmonic', pan: 0.18 },
-      { beat: 0.02, frequency: 329.63, velocity: 0.58, duration: 2.2, waveform: 'sine', pan: -0.22 },
-      { beat: 1, frequency: 659.25, velocity: 0.72, duration: 1.4, waveform: 'harmonic', pan: 0.18 },
-      { beat: 2, frequency: 659.25, velocity: 0.76, duration: 1.4, waveform: 'harmonic', pan: 0.18 },
-      { beat: 3, frequency: 659.25, velocity: 0.7, duration: 1.2, waveform: 'harmonic', pan: 0.15 },
-      // Motif 2: D# descending
-      { beat: 4, frequency: 622.25, velocity: 0.8, duration: 1.4, waveform: 'harmonic', pan: 0.1 },
-      { beat: 4.02, frequency: 311.13, velocity: 0.58, duration: 2.2, waveform: 'sine', pan: -0.2 },
-      { beat: 5, frequency: 622.25, velocity: 0.72, duration: 1.4, waveform: 'harmonic', pan: 0.1 },
-      { beat: 6, frequency: 622.25, velocity: 0.74, duration: 1.4, waveform: 'harmonic', pan: 0.1 },
-      { beat: 7, frequency: 622.25, velocity: 0.68, duration: 1.2, waveform: 'harmonic', pan: 0.08 },
-      // Motif 3: C# descending
-      { beat: 8, frequency: 554.37, velocity: 0.8, duration: 1.4, waveform: 'harmonic', pan: 0.02 },
-      { beat: 8.02, frequency: 277.18, velocity: 0.58, duration: 2.2, waveform: 'sine', pan: -0.22 },
-      { beat: 9, frequency: 554.37, velocity: 0.72, duration: 1.4, waveform: 'harmonic', pan: 0.02 },
-      { beat: 10, frequency: 554.37, velocity: 0.74, duration: 1.4, waveform: 'harmonic', pan: 0.02 },
-      { beat: 11, frequency: 554.37, velocity: 0.68, duration: 1.2, waveform: 'harmonic', pan: 0.0 },
-      // Motif 4: A resolution
-      { beat: 12, frequency: 440.0, velocity: 0.82, duration: 1.8, waveform: 'harmonic', pan: -0.05 },
-      { beat: 12.02, frequency: 220.0, velocity: 0.62, duration: 2.6, waveform: 'sine', pan: -0.28 },
-      { beat: 13, frequency: 440.0, velocity: 0.72, duration: 1.5, waveform: 'harmonic', pan: -0.05 },
-      { beat: 14, frequency: 440.0, velocity: 0.76, duration: 1.6, waveform: 'harmonic', pan: -0.05 },
-      { beat: 15, frequency: 329.63, velocity: 0.66, duration: 1.4, waveform: 'harmonic', pan: 0.08 },
-    ],
+    steps: (() => {
+      const steps: RealSongPreset['steps'] = [];
+      // Bars 1-2: Iconic solitary high E pulse (quarter notes with human velocity feel)
+      const soloE = [0, 1, 2, 3, 4, 5, 6, 7];
+      soloE.forEach((b, i) => {
+        steps.push({
+          beat: b,
+          frequency: 659.25, // E5
+          velocity: i % 4 === 0 ? 0.84 : 0.68,
+          duration: 1.35,
+          waveform: 'harmonic',
+          pan: 0.16,
+        });
+        // Subtle octave shimmer on accented beats
+        if (i === 0 || i === 4) {
+          steps.push({
+            beat: b + 0.015,
+            frequency: 329.63, // E4
+            velocity: 0.42,
+            duration: 2.6,
+            waveform: 'sine',
+            pan: -0.14,
+          });
+        }
+      });
+
+      // Bars 3-4: Tension builds on E -> D# -> C# -> A (signature rhythm)
+      const bar34: Array<{ beat: number; high: number; low: number; acc: number }> = [
+        { beat: 8, high: 659.25, low: 164.81, acc: 0.86 },
+        { beat: 9, high: 659.25, low: 0, acc: 0.72 },
+        { beat: 10, high: 659.25, low: 0, acc: 0.74 },
+        { beat: 11, high: 659.25, low: 0, acc: 0.7 },
+        { beat: 12, high: 659.25, low: 164.81, acc: 0.82 },
+        { beat: 13, high: 659.25, low: 0, acc: 0.7 },
+        { beat: 14, high: 659.25, low: 0, acc: 0.74 },
+        { beat: 15, high: 622.25, low: 155.56, acc: 0.78 }, // D# anticipation
+      ];
+      for (const n of bar34) {
+        steps.push({ beat: n.beat, frequency: n.high, velocity: n.acc, duration: 1.4, waveform: 'harmonic', pan: 0.14 });
+        if (n.low > 0) {
+          steps.push({ beat: n.beat + 0.01, frequency: n.low, velocity: 0.7, duration: 3.4, waveform: 'sine', pan: -0.28 });
+        }
+      }
+
+      // Bars 5-8: Full descending iconic piano chordal groove (E -> D# -> C#m -> A)
+      const grooveBars: Array<{
+        start: number;
+        top: number;
+        bass: number;
+        mid: number;
+        fifth: number;
+        hits: number[];
+      }> = [
+        // Bar 5: E
+        { start: 16, top: 659.25, bass: 164.81, mid: 329.63, fifth: 246.94, hits: [0, 1, 2, 3, 3.5] },
+        // Bar 6: D#
+        { start: 20, top: 622.25, bass: 155.56, mid: 311.13, fifth: 246.94, hits: [0, 1, 2, 3, 3.5] },
+        // Bar 7: C#m
+        { start: 24, top: 554.37, bass: 138.59, mid: 277.18, fifth: 207.65, hits: [0, 1, 2, 3, 3.5] },
+        // Bar 8: A resolution
+        { start: 28, top: 440.0, bass: 110.0, mid: 220.0, fifth: 164.81, hits: [0, 1, 2, 3] },
+      ];
+
+      for (const bar of grooveBars) {
+        // Deep bass + warm inner chord voices on downbeat
+        steps.push({ beat: bar.start, frequency: bar.bass, velocity: 0.82, duration: 3.9, waveform: 'sine', pan: -0.32 });
+        steps.push({ beat: bar.start + 0.02, frequency: bar.fifth, velocity: 0.56, duration: 3.2, waveform: 'harmonic', pan: -0.1 });
+        steps.push({ beat: bar.start + 0.03, frequency: bar.mid, velocity: 0.62, duration: 3.2, waveform: 'harmonic', pan: 0.04 });
+
+        // Syncopated bass pulse on beat 2.5
+        steps.push({ beat: bar.start + 2.5, frequency: bar.bass, velocity: 0.64, duration: 1.4, waveform: 'sine', pan: -0.28 });
+
+        // Repeating right-hand piano note with authentic off-beat bounce
+        bar.hits.forEach((h, hi) => {
+          const isLead = hi === 0;
+          const isSync = h === 3.5;
+          steps.push({
+            beat: bar.start + h,
+            frequency: bar.top,
+            velocity: isLead ? 0.86 : isSync ? 0.62 : 0.72,
+            duration: isSync ? 0.9 : 1.35,
+            waveform: 'harmonic',
+            pan: 0.18,
+          });
+        });
+      }
+
+      return steps;
+    })(),
   },
   {
     id: 'interstellar-cornfield',

@@ -8,7 +8,7 @@ import type { TrackingHandSnapshot } from '../HandTrackingController.js';
 import { segmentsIntersect, velocityCurve } from '../geometry.js';
 import { getThreeFingerPinchMidpoint } from '../pinchStateMachine.js';
 
-export type StringPresetLayout = 'horizontal' | 'vertical' | 'diagonal';
+export type StringPresetLayout = 'horizontal' | 'vertical' | 'diagonal' | 'columns';
 
 export interface PresetStringFrequency {
   label: string;
@@ -135,7 +135,23 @@ export class ArStringsEngine {
       let x2: number;
       let y2: number;
 
-      if (layout === 'vertical') {
+      if (layout === 'columns') {
+        // Two ergonomic columns: left = bass/lower notes, right = melody/higher notes
+        const half = Math.ceil(count / 2);
+        const isLeft = idx < half;
+        const colIdx = isLeft ? idx : idx - half;
+        const colCount = isLeft ? half : Math.max(1, count - half);
+        const rowT = colCount === 1 ? 0.5 : colIdx / (colCount - 1);
+        const y = 0.68 - rowT * 0.46; // bottom = lower, top = higher inside each column
+        const xLeft = isLeft ? 0.09 : 0.56;
+        const xRight = isLeft ? 0.44 : 0.91;
+        const span = xRight - xLeft;
+        const pad = span * pitchNorm * 0.14;
+        x1 = xLeft + pad;
+        x2 = xRight - pad;
+        y1 = y;
+        y2 = y;
+      } else if (layout === 'vertical') {
         const x = 0.14 + t * 0.72;
         const cy = 0.46;
         const half = (lengthScale * 0.76) * 0.5;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Music2, SlidersHorizontal, SwitchCamera, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, Music2, Pause, Play, SlidersHorizontal, SwitchCamera, Trash2 } from 'lucide-react';
 import { INSTRUMENT_OPTIONS, type InstrumentMode, type RealSongPreset } from '@sounde/shared';
 import {
   ArStringsEngine,
@@ -73,8 +73,11 @@ export function ArStringsPage() {
   const [isStretching, setIsStretching] = useState(false);
   const [facingMode, setFacingMode] = useState<CameraFacingMode>('user');
   const [activeSongId, setActiveSongId] = useState<string | null>(null);
-  const [songLayout, setSongLayout] = useState<StringPresetLayout>('horizontal');
+  const [songLayout, setSongLayout] = useState<StringPresetLayout>('columns');
   const [guideEnabled, setGuideEnabled] = useState(true);
+  const [songAutoPlaying, setSongAutoPlaying] = useState(false);
+  const autoPlayBeatRef = useRef(0);
+  const autoPlayLastIdxRef = useRef(-1);
 
   const sustainRef = useRef(sustain);
   const thicknessRef = useRef(thickness);
@@ -302,6 +305,9 @@ export function ArStringsPage() {
   };
 
   const clearAll = () => {
+    setSongAutoPlaying(false);
+    autoPlayBeatRef.current = 0;
+    autoPlayLastIdxRef.current = -1;
     engineRef.current.clear();
     sharedAudioEngine.stopAllDrones();
     guideSongRef.current = null;
@@ -309,6 +315,77 @@ export function ArStringsPage() {
     setActiveSongId(null);
     setStringCount(0);
   };
+
+  useEffect(() => {
+    if (!songAutoPlaying) return;
+    const song = guideSongRef.current;
+    if (!song || song.steps.length === 0) {
+      setSongAutoPlaying(false);
+      return;
+    }
+
+    sharedAudioEngine.unlockSync(useStudioStore.getState().master);
+    sharedAudioEngine.preloadPianoSamples();
+    let lastTs = performance.now();
+    const sortedSteps = [...song.steps].sort((a, b) => a.beat - b.beat);
+    const loopBeats = Math.max(4, song.loopBeats);
+
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.08, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      const prevBeat = autoPlayBeatRef.current;
+      let nextBeat = prevBeat + dt * (song.bpm / 60);
+      if (nextBeat >= loopBeats) {
+        nextBeat %= loopBeats;
+        autoPlayLastIdxRef.current = -1;
+      }
+      autoPlayBeatRef.current = nextBeat;
+
+      const strings = engineRef.current.getStrings();
+      for (let i = 0; i < sortedSteps.length; i++) {
+        const st = sortedSteps[i];
+        const crossed =
+          prevBeat <= nextBeat
+            ? st.beat >= prevBeat && st.beat < nextBeat
+            : st.beat >= prevBeat || st.beat < nextBeat;
+        if (!crossed || i === autoPlayLastIdxRef.current) continue;
+        autoPlayLastIdxRef.current = i;
+
+        // Find the closest AirString to excite visually & musically
+        let match: AirString | null = null;
+        let bestDiff = Infinity;
+        for (const s of strings) {
+          const diff = Math.abs(Math.log2(Math.max(20, s.baseFrequency) / Math.max(20, st.frequency)));
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            match = s;
+          }
+        }
+        if (match) {
+          guideStepIdxRef.current = (i + 1) % sortedSteps.length;
+          match.energy = Math.min(1.4, Math.max(0.75, st.velocity * 1.25));
+          const state = useStudioStore.getState();
+          sharedAudioEngine.playInstrumentNote('piano', state.synthStyle, {
+            stringId: match.id,
+            frequency: st.frequency,
+            velocity: st.velocity,
+            duration: sustainRef.current ? 4.5 : Math.max(0.9, st.duration),
+            volume: state.master.volume,
+            pan: st.pan ?? 0,
+          });
+          flashRef.current = {
+            label: match.noteLabel,
+            sub: `${song.name} · ${Math.round(st.frequency)} Hz`,
+            color: match.color,
+            life: 0.9,
+          };
+        }
+      }
+    }, 16);
+
+    return () => window.clearInterval(timer);
+  }, [songAutoPlaying]);
 
   const handleLoadSong = (song: RealSongPreset, layout: StringPresetLayout) => {
     sharedAudioEngine.unlockSync(useStudioStore.getState().master);
@@ -320,6 +397,9 @@ export function ArStringsPage() {
     });
     guideSongRef.current = song;
     guideStepIdxRef.current = 0;
+    autoPlayBeatRef.current = 0;
+    autoPlayLastIdxRef.current = -1;
+    setSongAutoPlaying(false);
     setActiveSongId(song.id);
     setStringCount(created.length);
     setShowSongs(false);
@@ -403,6 +483,17 @@ export function ArStringsPage() {
           >
             <Music2 />
           </Button>
+          {activeSongId ? (
+            <Button
+              variant={songAutoPlaying ? 'secondary' : 'outline'}
+              size="icon-sm"
+              onClick={() => setSongAutoPlaying((v) => !v)}
+              aria-label={songAutoPlaying ? 'Pausar música automática' : 'Tocar música automaticamente'}
+              title={songAutoPlaying ? 'Pausar Auto-Play' : 'Tocar música nas cordas automaticamente'}
+            >
+              {songAutoPlaying ? <Pause className="fill-current" /> : <Play className="fill-current text-emerald-300" />}
+            </Button>
+          ) : null}
           <Button
             variant="outline"
             size="icon-sm"
@@ -470,8 +561,10 @@ export function ArStringsPage() {
         activeSongId={activeSongId}
         layout={songLayout}
         guideEnabled={guideEnabled}
+        autoPlaying={songAutoPlaying}
         onChangeLayout={handleChangeLayout}
         onToggleGuide={() => setGuideEnabled((v) => !v)}
+        onToggleAutoPlay={() => setSongAutoPlaying((v) => !v)}
         onLoadSong={handleLoadSong}
         onClose={() => setShowSongs(false)}
       />
